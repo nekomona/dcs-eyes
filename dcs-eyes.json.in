@@ -1,0 +1,12 @@
+{
+  "file_format_version": "1.0.0",
+  "api_layer": {
+    "name": "XR_APILAYER_DCS_EYES_gaze_mouse",
+    "library_path": "./dcs_eyes.dll",
+    "api_version": "1.0",
+    "dcs_eyes_version": "@PROJECT_VERSION@",
+    "implementation_version": "@DCS_EYES_LAYER_VERSION@",
+    "description": "DCS World eye gaze mouse",
+    "disable_environment": "DCS_EYES_DISABLE"
+  }
+}

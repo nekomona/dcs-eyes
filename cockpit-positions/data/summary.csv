@@ -1,0 +1,5 @@
+aircraft,unit_type,controls,with_position,on_moving_parts,connectors,eye_point,controls_script,model,model_error,error
+FA-18C,FA-18C_hornet,285,285,218,331,"[0.05, 0.1, 0.0]",C:\Program Files\Eagle Dynamics\DCS World\Mods\aircraft\FA-18C\Cockpit\Scripts\clickabledata.lua,C:\Program Files\Eagle Dynamics\DCS World\Mods\aircraft\FA-18C\Cockpit\Shape\Cockpit_F-18C.EDM,,
+JF-17,JF-17,293,293,288,330,"[0.06, 0.12, 0.0]",C:\Program Files\Eagle Dynamics\DCS World\Mods\aircraft\JF-17\Cockpit\Scripts\clickabledata.lua,C:\Program Files\Eagle Dynamics\DCS World\Mods\aircraft\JF-17\Cockpit\Shapes\JF-17-CPT.edm,,
+Su-25T,Su-25T,0,0,0,39,,,C:\Program Files\Eagle Dynamics\DCS World\Mods\aircraft\Su-25T\Cockpit\Shape\Cockpit_Su-25T.EDM,,
+TF-51D,TF-51D,174,174,40,197,"[0.025, 0.1, 0.0]",C:\Program Files\Eagle Dynamics\DCS World\Mods\aircraft\TF-51D\Cockpit\Scripts\clickabledata.lua,C:\Program Files\Eagle Dynamics\DCS World\Mods\aircraft\TF-51D\Cockpit\Shape\Cockpit_TF-51D.edm,,
