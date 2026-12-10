@@ -9,11 +9,14 @@ import time
 import tkinter as tk
 from tkinter import ttk
 import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
 
 from dcs_eyes_gui import (
-    Calibration, Device, Sample, SettingsFile, SettingsWindow, Telemetry, read_headset_calibration,
-    settings_mutex, validate_gaze, validate_joystick, validate_keyboard,
+    DEFAULTS, EMBER, LINE, Calibration, Device, Layer, Sample, SettingsFile, SettingsWindow, Telemetry,
+    read_headset_calibration, reset_configuration, settings_mutex, validate_gaze, validate_joystick, validate_keyboard,
 )
+from localization import choose_language, system_language
 
 
 GUID = "{12345678-1234-1234-1234-123456789ABC}"
@@ -49,6 +52,12 @@ def write_fit(path, yaw, pitch, coupling):
 
 
 class SettingsTests(unittest.TestCase):
+    def test_language_selection_uses_the_first_supported_display_language(self):
+        self.assertEqual(choose_language(["fr-FR", "zh-Hans-CN", "en-US"]), "zh-CN")
+        self.assertEqual(choose_language(["en-GB", "zh-CN"]), "en-US")
+        self.assertEqual(choose_language(["zh-TW", "ja-JP"]), "en-US")
+        self.assertIn(system_language(), ("en-US", "zh-CN"))
+
     def test_atomic_edit_preserves_existing_content(self):
         initial = "[Bindings]\r\n; 用户\r\n  toggleKey = F1\r\nOther = keep\r\n\r\n[Custom]\r\nField=你好"
         with tempfile.TemporaryDirectory() as directory:
@@ -291,6 +300,132 @@ class SilentTelemetry:
 
 
 class WindowTests(unittest.TestCase):
+    def test_setup_guides_the_first_unfinished_step(self):
+        root = tk.Tk()
+        root.withdraw()
+        window = None
+        try:
+            with tempfile.TemporaryDirectory() as directory:
+                folder = Path(directory)
+                config = folder / "dcs-eyes.ini"
+                layer = Layer(folder / "dcs-eyes.json", folder / "dcs_eyes.dll", 34, "1.12.0")
+                deployment = SimpleNamespace(directory=folder, manifest=layer.manifest, bundled=layer,
+                                             config_path=lambda active: config)
+                telemetry = SilentTelemetry()
+                with patch("dcs_eyes_gui.registered_layers", return_value=()) as registered, \
+                        patch("dcs_eyes_gui.Layer.read", return_value=None) as read_layer, \
+                        patch("dcs_eyes_gui.hook_status", return_value="Hook installed"):
+                    window = SettingsWindow(root, config, telemetry, deployment)
+
+                    def expect(step):
+                        self.assertEqual(window.setup_step, step)
+                        for name, panel in window.setup_panels.items():
+                            self.assertEqual(panel.cget("background"), EMBER if name == step else LINE)
+
+                    expect("install")
+                    self.assertTrue(window.cockpit_depth_correction.get())
+                    self.assertTrue(window.cockpit_snap.get())
+                    self.assertEqual(window.calibration_summary.get(), "Not calibrated")
+                    for name in ("Toggle", "LeftClick", "RightClick", "MenuRecenter"):
+                        self.assertEqual(window.bindings[name].key.get(), "")
+                        self.assertEqual(window.bindings[name].row.cget("highlightbackground"), EMBER)
+
+                    registered.return_value = (layer,)
+                    read_layer.return_value = layer
+                    window.refresh_deployment()
+                    expect("connect")
+                    sample = Sample.decode(json.dumps(PAYLOAD))
+                    telemetry.samples = (sample,)
+                    root.after_cancel(window.live_job)
+                    window.update_live()
+                    expect("bindings")
+                    for name, key in (("Toggle", "Ctrl+F8"), ("LeftClick", "F9"), ("RightClick", "F10")):
+                        window.bindings[name].key.set(key)
+                    window.select_device(window.bindings["MenuRecenter"], GUID)
+                    window.bindings["MenuRecenter"].button.set("3")
+                    self.assertIn("Save changes", window.setup_hint.get())
+                    window.save_settings()
+                    expect("calibration")
+                    collecting = Sample.decode(json.dumps({**PAYLOAD, "calibration": {"state": "collecting", "point": 4}}))
+                    telemetry.samples = (collecting,)
+                    root.after_cancel(window.live_job)
+                    window.update_live()
+                    self.assertEqual(window.calibration_summary.get(), "Calibrating · Point 4 of 9")
+                    write_fit(config, "1.2", "0.9", "0.03")
+                    saved = Sample.decode(json.dumps({**PAYLOAD, "calibration": {"state": "saved"}}))
+                    telemetry.samples = (saved,)
+                    root.after_cancel(window.live_job)
+                    window.update_live()
+                    expect(None)
+                    self.assertEqual(window.calibration_summary.get(), "Calibrated")
+                    with patch("dcs_eyes_gui.messagebox.askyesno", return_value=True):
+                        window.reset_button.invoke()
+                    expect("bindings")
+                    self.assertEqual(window.calibration_summary.get(), "Not calibrated")
+                    self.assertTrue(config.is_file())
+                    self.assertEqual(window.bindings["Toggle"].key.get(), "")
+        finally:
+            window.close() if window else root.destroy()
+
+    def test_keyboard_recording_and_clearing_both_inputs(self):
+        root = tk.Tk()
+        root.attributes("-alpha", 0.0)
+        window = None
+        try:
+            with tempfile.TemporaryDirectory() as directory:
+                config = Path(directory) / "dcs-eyes.ini"
+                config.write_text(f"[Bindings]\nToggleJoystick={GUID}:3\n", encoding="ascii")
+                window = SettingsWindow(root, config, SilentTelemetry())
+                root.update()
+                window.record_keyboard("Toggle")
+                dialog = window.keyboard_dialog
+                dialog.focus_force()
+                root.update()
+                with patch("dcs_eyes_gui.held_shortcut_modifiers", return_value=["Ctrl", "Shift"]):
+                    dialog.event_generate("<KeyPress-F8>")
+                self.assertIsNone(window.keyboard_dialog)
+                self.assertEqual(window.bindings["Toggle"].key.get(), "Ctrl+Shift+F8")
+                self.assertIsNone(SettingsFile.read(config).get("Bindings", "ToggleKey", None))
+                window.save_settings()
+                self.assertEqual(SettingsFile.read(config).get("Bindings", "ToggleKey", None), "Ctrl+Shift+F8")
+                window.clear_binding("Toggle")
+                self.assertEqual(window.bindings["Toggle"].row.cget("highlightbackground"), EMBER)
+                window.save_settings()
+                document = SettingsFile.read(config)
+                self.assertEqual(document.get("Bindings", "ToggleKey", None), "none")
+                self.assertEqual(document.get("Bindings", "ToggleJoystick", None), "none")
+        finally:
+            window.close() if window else root.destroy()
+
+    def test_reset_configuration_rolls_back_and_restores_factory_defaults(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            config = folder / "dcs-eyes.ini"
+            legacy = folder / "dcs-eyes-calibration.ini"
+            custom = folder / "cockpits" / "custom.json"
+            bundled = folder / "cockpits-defaults" / "default.json"
+            for path in (config, legacy, custom, bundled):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("original", encoding="ascii")
+            with patch.object(SettingsFile, "save", side_effect=OSError("Reset write failed")):
+                with self.assertRaises(OSError):
+                    reset_configuration(config, installed=True)
+            for path in (config, legacy, custom, bundled):
+                self.assertEqual(path.read_text(encoding="ascii"), "original")
+
+            reset_configuration(config, installed=True)
+            self.assertFalse(legacy.exists())
+            self.assertFalse(custom.exists())
+            self.assertTrue(bundled.exists())
+            document = SettingsFile.read(config)
+            factory = SettingsFile.read(Path(__file__).resolve().parents[1] / "dcs-eyes.ini")
+            for section, key in DEFAULTS:
+                self.assertEqual(document.get(section, key, None), factory.get(section, key, None))
+            self.assertFalse(document.has_section("Calibration"))
+            reset_configuration(config, installed=False)
+            self.assertFalse(config.exists())
+            self.assertTrue(bundled.exists())
+
     def test_stale_form_preserves_and_merges_against_the_latest_calibration(self):
         try:
             root = tk.Tk()
@@ -381,7 +516,7 @@ class WindowTests(unittest.TestCase):
             else:
                 root.destroy()
 
-    def test_minimum_window_keeps_save_visible_and_scrolls_the_settings(self):
+    def test_minimum_window_separates_setup_from_diagnostics_and_keeps_save_visible(self):
         try:
             root = tk.Tk()
         except tk.TclError as error:
@@ -395,29 +530,50 @@ class WindowTests(unittest.TestCase):
                 root.geometry(f"{width}x{height}")
                 root.update()
 
-                controls = window.save_button.master.master
-                save_bottom = window.save_button.winfo_rooty() + window.save_button.winfo_height()
-                self.assertLessEqual(save_bottom, controls.winfo_rooty() + controls.winfo_height())
-                self.assertLessEqual(save_bottom, root.winfo_rooty() + root.winfo_height())
+                def widgets(parent):
+                    for child in parent.winfo_children():
+                        yield child
+                        yield from widgets(child)
 
-                viewport = controls.grid_slaves(row=0, column=0)[0]
-                canvas = next(widget for widget in viewport.winfo_children() if isinstance(widget, tk.Canvas))
+                def bound_widget(page, variable, options):
+                    return next(widget for widget in widgets(window.pages[page])
+                                if isinstance(widget, options[0]) and widget.cget(options[1]) == str(variable))
+
+                self.assertEqual(window.active_page, "Setup")
+                self.assertTrue(window.bindings["Toggle"].menu.winfo_viewable())
+                self.assertTrue(window.bindings["MenuRecenter"].menu.winfo_viewable())
+                show_snap = bound_widget("Diagnostics", window.show_cockpit_snap, (ttk.Checkbutton, "variable"))
+                self.assertFalse(show_snap.winfo_viewable())
+                self.assertFalse(window.gaze_plot.winfo_viewable())
+                for page in window.pages:
+                    window.page_buttons[page].invoke()
+                    root.update()
+                    save_bottom = window.save_button.winfo_rooty() + window.save_button.winfo_height()
+                    self.assertGreater(window.save_button.winfo_height(), 1)
+                    self.assertLessEqual(save_bottom, root.winfo_rooty() + root.winfo_height())
+
+                window.page_buttons["Advanced"].invoke()
+                root.update()
+                canvas = window.page_canvases["Advanced"]
                 canvas.event_generate("<MouseWheel>", delta=-120)
                 root.update()
                 self.assertGreater(canvas.yview()[0], 0.0)
 
                 canvas.yview_moveto(0)
                 root.update()
-                gaze = canvas.winfo_children()[0].grid_slaves(row=1, column=0)[0]
-                show_snap = next(widget for widget in gaze.winfo_children()
-                                 if isinstance(widget, ttk.Checkbutton) and
-                                 widget.cget("variable") == str(window.show_cockpit_snap))
-                show_snap.event_generate("<FocusIn>")
+                calibration = bound_widget("Advanced", window.headset_calibration["PitchToYawGain"],
+                                           (ttk.Entry, "textvariable"))
+                calibration.event_generate("<FocusIn>")
                 root.update()
-                snap_bottom = show_snap.winfo_rooty() + show_snap.winfo_height()
-                self.assertLessEqual(snap_bottom, canvas.winfo_rooty() + canvas.winfo_height())
+                calibration_bottom = calibration.winfo_rooty() + calibration.winfo_height()
+                self.assertLessEqual(calibration_bottom, canvas.winfo_rooty() + canvas.winfo_height())
 
-                snap_label = window.gaze_plot.master.grid_slaves(row=3, column=0)[0]
+                window.page_buttons["Diagnostics"].invoke()
+                root.update()
+                self.assertTrue(show_snap.winfo_viewable())
+                self.assertTrue(window.gaze_plot.winfo_viewable())
+                self.assertFalse(window.bindings["Toggle"].menu.winfo_viewable())
+                snap_label = bound_widget("Diagnostics", window.snap_status, (ttk.Label, "textvariable"))
                 line_height = snap_label.winfo_reqheight()
                 issue = ("The JF-17 camera is outside the recorded pilot seat bounds. "
                          "Camera relative to aircraft: forward 0.11 m, up 0.09 m, right 0.00 m.")
@@ -427,6 +583,40 @@ class WindowTests(unittest.TestCase):
                 self.assertEqual(window.snap_status.get(), f"Cockpit snap · {issue}")
                 self.assertGreater(snap_label.winfo_reqheight(), line_height)
                 self.assertGreaterEqual(snap_label.winfo_height(), snap_label.winfo_reqheight())
+        finally:
+            if window:
+                window.close()
+            else:
+                root.destroy()
+
+    def test_chinese_interface_keeps_binding_values_and_localizes_diagnostics(self):
+        try:
+            root = tk.Tk()
+        except tk.TclError as error:
+            self.skipTest(str(error))
+        root.withdraw()
+        window = None
+        try:
+            with tempfile.TemporaryDirectory() as directory:
+                config = Path(directory) / "dcs-eyes.ini"
+                config.write_text(f"[Bindings]\nMenuRecenterJoystick={GUID}:3\n", encoding="ascii")
+                window = SettingsWindow(root, config, SilentTelemetry(), language="zh-CN")
+                self.assertEqual(window.page_title.get(), "快速设置")
+                self.assertEqual(window.save_button.cget("text"), "保存更改")
+                sample = Sample.decode(json.dumps({**PAYLOAD, "snap_state": "active",
+                                                   "snap_control": "Landing light", "snap_candidates": 3}))
+                window.update_devices(sample.devices)
+                recenter = window.bindings["MenuRecenter"]
+                self.assertEqual(window.selected_device(recenter), GUID)
+                recenter.device.set("无")
+                window.save_settings()
+                self.assertEqual(SettingsFile.read(config).get("Bindings", "MenuRecenterJoystick", ""), "none")
+                self.assertEqual(window.settings_status.get(), "设置已保存。")
+                window.page_buttons["Diagnostics"].invoke()
+                window.show_sample(sample)
+                self.assertEqual(window.page_title.get(), "诊断")
+                self.assertIn("已吸附到 Landing light", window.snap_status.get())
+                self.assertIn("3 个候选点", window.snap_status.get())
         finally:
             if window:
                 window.close()
@@ -452,6 +642,7 @@ class WindowTests(unittest.TestCase):
                         window.show_sample(Sample.decode(json.dumps({**PAYLOAD, "view": view})))
                         self.assertEqual(window.snap_status.get(), f"Cockpit snap · {expected}")
                 window.show_cockpit_snap.set(False)
+                window.cockpit_snap.set(False)
                 window.save_settings()
                 self.assertEqual(window.snap_status.get(), "")
         finally:
@@ -516,9 +707,9 @@ class WindowTests(unittest.TestCase):
                 self.assertIn("Cockpit mapping", window.view_status.get())
                 self.assertIn("headset view", window.view_status.get())
                 self.assertEqual(tuple(window.gaze_plot.trail), ((1, 2),))
-                self.assertFalse(window.cockpit_depth_correction.get())
+                self.assertTrue(window.cockpit_depth_correction.get())
                 self.assertFalse(window.show_depth_in_vr.get())
-                self.assertFalse(window.cockpit_snap.get())
+                self.assertTrue(window.cockpit_snap.get())
                 self.assertFalse(window.show_cockpit_snap.get())
                 self.assertEqual(window.cockpit_snap_degrees.get(), "1.5")
                 window.show_sample(Sample.decode(json.dumps({**PAYLOAD, "snap_state": "active",
@@ -547,14 +738,14 @@ class WindowTests(unittest.TestCase):
                         self.assertIn(expected, window.depth_status.get())
                 window.show_sample(None)
                 self.assertEqual(window.depth_status.get(), "")
-                self.assertEqual(window.snap_status.get(), "")
+                self.assertEqual(window.snap_status.get(), "Cockpit snap · Waiting for live data.")
                 self.assertEqual(window.gaze["OffsetX"].get(), "0.2")
                 self.assertEqual(window.gaze["OffsetY"].get(), "0")
                 self.assertEqual(window.gaze["ScaleX"].get(), "1.2")
                 self.assertEqual(window.gaze["ScaleY"].get(), "1.3")
                 self.assertEqual(window.gaze["SmoothMilliseconds"].get(), "35")
                 self.assertEqual(window.bindings["Toggle"].device.get(), "Test stick [1]")
-                self.assertEqual(window.bindings["MenuRecenter"].key.get(), "LWin+C")
+                self.assertEqual(window.bindings["MenuRecenter"].key.get(), "")
                 window.bindings["LeftClick"].device.set("Test stick [1]")
                 window.bindings["LeftClick"].button.set("33")
                 window.save_settings()
@@ -572,7 +763,7 @@ class WindowTests(unittest.TestCase):
                 window.show_cockpit_snap.set(True)
                 window.save_settings()
                 self.assertEqual(SettingsFile.read(path).get("Gaze", "ShowCockpitSnapInVr", ""), "1")
-                self.assertFalse(window.cockpit_snap.get())
+                self.assertTrue(window.cockpit_snap.get())
                 window.cockpit_snap_degrees.set("11")
                 window.save_settings()
                 self.assertIn("Snap angle", window.settings_status.get())
@@ -599,14 +790,15 @@ class WindowTests(unittest.TestCase):
                 window.show_depth_in_vr.set(False)
                 window.load_settings()
                 self.assertTrue(window.show_depth_in_vr.get())
-                self.assertFalse(window.cockpit_depth_correction.get())
-                window.cockpit_depth_correction.set(True)
+                self.assertTrue(window.cockpit_depth_correction.get())
+                window.cockpit_depth_correction.set(False)
                 window.save_settings()
                 result = SettingsFile.read(path)
-                self.assertEqual(result.get("Gaze", "CockpitDepthCorrection", ""), "1")
+                self.assertEqual(result.get("Gaze", "CockpitDepthCorrection", ""), "0")
                 self.assertEqual(result.get("Gaze", "ShowCockpitDepthInVr", ""), "1")
-                self.assertTrue(window.cockpit_depth_correction.get())
+                self.assertFalse(window.cockpit_depth_correction.get())
                 window.show_depth_in_vr.set(False)
+                window.cockpit_depth_correction.set(True)
                 window.save_settings()
                 result = SettingsFile.read(path)
                 self.assertEqual(result.get("Gaze", "ShowCockpitDepthInVr", ""), "0")

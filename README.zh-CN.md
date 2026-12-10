@@ -1,0 +1,32 @@
+# DCS Eyes
+
+[English README](README.md) · [简体中文使用指南](docs/USER-GUIDE.zh-CN.md) · [English user guide](docs/USER-GUIDE.en-US.md)
+
+DCS Eyes 是 DCS World 的 Windows OpenXR 插件。使用支持眼动追踪的 VR 头显时，你可以用视线移动游戏内的鼠标光标，再用键盘或摇杆操作鼠标左右键。界面可安装插件、配置绑定和查看追踪状态，平时游玩可以关闭界面。
+
+## 开始使用
+
+1. 在头显软件中开启并校准眼动追踪。让 DCS 使用 OpenXR VR 模式，并在 DCS 的 VR 设置中启用「使用鼠标」。
+2. 关闭 DCS，打开独立版 EXE，在「快速设置」中选择「安装 DCS Eyes」或「更新 DCS Eyes」。
+3. 以 VR 模式启动 DCS，等待设置向导显示已连接。在「鼠标和菜单操作」中设置视线控制、左右键和 VR 菜单回中，再选择「保存更改」。绑定初始为空。请将菜单回中设为与 DCS 相同的快捷键或摇杆按钮。
+4. 按照「VR 校准」面板操作。先开启视线控制，再同时按住左右键绑定约 3 秒，按头显里的圆点引导完成校准。
+
+## 界面和文件
+
+- **快速设置**会用橙色边框标出下一步操作，并显示连接与校准状态。
+- **高级设置**包含座舱吸附、双眼深度修正、光标调节、机型控件和重置配置。座舱吸附和双眼深度修正默认开启。
+- **诊断**包含视线和光标图、头显调试标记、插件状态，以及「打开日志」。
+
+界面会根据 Windows 的显示语言偏好选择简体中文或英语。找不到支持的语言时使用英语。也可以用 `--language zh-CN` 或 `--language en-US` 为本次启动指定语言。设置和日志通常位于 `%LOCALAPPDATA%\DcsEyes\`。
+
+## 从源码构建
+
+需要 Windows x64、支持 C++20 的编译器、CMake 3.24 或更高版本，以及 Python 3.8 或更高版本。使用 Visual Studio 2022 时，请安装「使用 C++ 的桌面开发」组件和 Windows SDK。
+
+```powershell
+cmake -S . -B build -A x64
+cmake --build build --config Release
+ctest --test-dir build -C Release --output-on-failure
+```
+
+若要打包单个 EXE，请在 CMake 使用的 Python 环境中安装 PyInstaller，再运行 `cmake --build build --config Release --target standalone_gui`。离线配置、其他工具链和设置文件的详细说明见 [English README](README.md)。

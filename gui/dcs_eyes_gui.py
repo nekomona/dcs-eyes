@@ -21,20 +21,22 @@ import tempfile
 import threading
 import time
 import tkinter as tk
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, font as tkfont, messagebox, ttk
 from typing import Optional
 
 from deployment import Deployment, Layer, SETTINGS, registered_layers, hook_status
+from localization import LANGUAGES, Translator, system_language
 import cockpit_config
 
 
 ACTIONS = (
-    ("Toggle gaze", "Toggle", "Ctrl+Alt+F8"),
-    ("Left click", "LeftClick", "Ctrl+Alt+F9"),
-    ("Right click", "RightClick", "Ctrl+Alt+F10"),
-    ("Recenter menu", "MenuRecenter", "LWin+C"),
-    ("Hold menu mapping", "MenuOverride", "Ctrl+Alt+F11"),
+    ("Gaze control", "Toggle"),
+    ("Left click", "LeftClick"),
+    ("Right click", "RightClick"),
+    ("Recenter VR menus", "MenuRecenter"),
+    ("Hold menu mapping", "MenuOverride"),
 )
+SETUP_ACTIONS = ACTIONS[:4]
 GAZE_FIELDS = (
     ("Smoothing (ms)", "SmoothMilliseconds", "35", 0.0, 1000.0),
     ("Horizontal offset", "OffsetX", "-0.05", -1.0, 1.0),
@@ -44,9 +46,10 @@ GAZE_FIELDS = (
     ("Snap X gain", "CockpitSnapGainX", "1.5", 0.01, 10.0),
     ("Snap Y gain", "CockpitSnapGainY", "1.1428571428571428", 0.01, 10.0),
     ("Head drag gain", "HeadDragGain", "1", 0.01, 10.0),
-    ("Head scroll gain (notches/rad)", "HeadScrollGain", "12", 0.01, 120.0),
+    ("Head scroll gain", "HeadScrollGain", "12", 0.01, 120.0),
 )
 CALIBRATION_SECTION = "Calibration"
+LEGACY_CALIBRATION = "dcs-eyes-calibration.ini"
 CALIBRATION_FIELDS = (
     ("Yaw gain", "YawGain", "1", 0.4, 2.5, "×"),
     ("Yaw offset", "YawOffsetRadians", "0", -0.45, 0.45, "rad"),
@@ -61,13 +64,13 @@ COCKPIT_SNAP_SETTING = ("Gaze", "CockpitSnap")
 COCKPIT_SNAP_DEGREES_SETTING = ("Gaze", "CockpitSnapDegrees")
 SHOW_COCKPIT_SNAP_SETTING = ("Gaze", "ShowCockpitSnapInVr")
 DEFAULTS = {
-    ("Bindings", action + suffix): default
-    for _, action, key in ACTIONS
-    for suffix, default in (("Key", key), ("Joystick", "none"))
+    ("Bindings", action + suffix): "none"
+    for _, action in ACTIONS
+    for suffix in ("Key", "Joystick")
 }
 DEFAULTS.update({("Gaze", key): default for _, key, default, _, _ in GAZE_FIELDS})
-DEFAULTS.update({COCKPIT_DEPTH_SETTING: "0", SHOW_COCKPIT_DEPTH_SETTING: "0"})
-DEFAULTS.update({COCKPIT_SNAP_SETTING: "0", COCKPIT_SNAP_DEGREES_SETTING: "1.5", SHOW_COCKPIT_SNAP_SETTING: "0"})
+DEFAULTS.update({COCKPIT_DEPTH_SETTING: "1", SHOW_COCKPIT_DEPTH_SETTING: "0"})
+DEFAULTS.update({COCKPIT_SNAP_SETTING: "1", COCKPIT_SNAP_DEGREES_SETTING: "1.5", SHOW_COCKPIT_SNAP_SETTING: "0"})
 HEADER = re.compile(r"^\s*\[([^\]\r\n]+)\]\s*(?:[;#].*)?$")
 GUID = r"\{[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}\}"
 DEVICE_LOG = re.compile(rf"^DirectInput joystick (\d+) ({GUID}) (.+)$", re.IGNORECASE)
@@ -77,12 +80,31 @@ NAMED_KEYS = set(
     "LEFT RIGHT UP DOWN LSHIFT RSHIFT LCTRL RCTRL LALT RALT".split()
 )
 MODIFIERS = {"CTRL", "ALT", "SHIFT", "WIN", "LWIN", "RWIN"}
+MODIFIER_KEYSYMS = {
+    "Shift_L": "LShift", "Shift_R": "RShift", "Control_L": "LCtrl", "Control_R": "RCtrl",
+    "Alt_L": "LAlt", "Alt_R": "RAlt", "Meta_L": "LAlt", "Meta_R": "RAlt",
+}
+MODIFIER_CODES = {0x10, 0x11, 0x12, 0x5B, 0x5C, *range(0xA0, 0xA6)}
+SHORTCUT_KEYS = {
+    0x08: "Backspace", 0x09: "Tab", 0x0D: "Enter", 0x1B: "Escape", 0x20: "Space",
+    0x21: "PageUp", 0x22: "PageDown", 0x23: "End", 0x24: "Home", 0x25: "Left",
+    0x26: "Up", 0x27: "Right", 0x28: "Down", 0x2D: "Insert", 0x2E: "Delete",
+}
 HOST = "127.0.0.1"
 PORT = 47865
 MAX_LINE = 64 * 1024
 MAX_RECORD_ID = 0xFFFFFFFF
 RECORD_GRACE_SECONDS = 15
 SETTINGS_MUTEX = r"Local\DcsEyes.Settings"
+PAGE_BACKGROUND = "#f2f5fa"
+SURFACE = "#ffffff"
+INK = "#17243b"
+MUTED_INK = "#53637b"
+LINE = "#dbe3ee"
+ACCENT = "#2459cc"
+SIDEBAR = "#142138"
+EMBER = "#c25e22"
+EMBER_BACKGROUND = "#fff3e7"
 
 
 @contextmanager
@@ -235,6 +257,41 @@ class SettingsFile:
                 temporary_path.unlink(missing_ok=True)
 
 
+def reset_configuration(config, installed):
+    with settings_mutex():
+        if not installed and not config.parent.exists():
+            return
+        config.parent.mkdir(parents=True, exist_ok=True)
+        custom = config.parent / cockpit_config.CUSTOM
+        if custom.resolve() != config.parent.resolve() / custom.name:
+            raise OSError(f"The aircraft maps folder points outside the settings folder: {custom}")
+        files = [config.with_name(LEGACY_CALIBRATION), *custom.glob("*.json")]
+        if not installed:
+            files.append(config)
+        stage = Path(tempfile.mkdtemp(dir=config.parent, prefix=".dcs-eyes-reset-"))
+        moved = []
+        try:
+            for index, path in enumerate(files):
+                if path.is_file() or path.is_symlink():
+                    backup = stage / str(index)
+                    path.replace(backup)
+                    moved.append((path, backup))
+            if installed:
+                defaults = SettingsFile()
+                for pair, value in DEFAULTS.items():
+                    defaults.set(*pair, value)
+                defaults.save(config)
+        except OSError:
+            for path, backup in reversed(moved):
+                backup.replace(path)
+            stage.rmdir()
+            raise
+        else:
+            for _, backup in moved:
+                backup.unlink()
+            stage.rmdir()
+
+
 def validate_keyboard(text):
     value = text.strip()
     if not value or value.casefold() == "none":
@@ -249,7 +306,7 @@ def validate_keyboard(text):
     if re.fullmatch(r"0X[0-9A-F]+", key):
         code = int(key[2:], 16)
         if 0 <= code <= 0xFE and (code or not modifiers):
-            return value
+            return value if code else "none"
     raise ValueError("Use a key such as F8, Ctrl+Alt+F8, LWin+C, NumPad5, or none.")
 
 
@@ -264,13 +321,29 @@ def validate_joystick(device, button):
     return f"{device}:{int(button)}"
 
 
-def validate_gaze(value, low, high):
+def shortcut_key(code):
+    if 0x30 <= code <= 0x39 or 0x41 <= code <= 0x5A:
+        return chr(code)
+    if 0x60 <= code <= 0x69:
+        return f"NumPad{code - 0x60}"
+    if 0x70 <= code <= 0x87:
+        return f"F{code - 0x70 + 1}"
+    return SHORTCUT_KEYS.get(code, f"0x{code:02X}")
+
+
+def held_shortcut_modifiers():
+    get_key_state = ctypes.windll.user32.GetKeyState
+    return [label for code, label in ((0x11, "Ctrl"), (0x12, "Alt"), (0x10, "Shift"),
+                                    (0x5B, "LWin"), (0x5C, "RWin")) if get_key_state(code) & 0x8000]
+
+
+def validate_gaze(value, low, high, translate=Translator("en-US")):
     value = value.strip()
     if re.fullmatch(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?", value):
         number = float(value)
         if math.isfinite(number) and low <= number <= high:
             return value
-    raise ValueError(f"Enter a number from {low:g} to {high:g}.")
+    raise ValueError(translate("Enter a number from {low:g} to {high:g}.", low=low, high=high))
 
 
 def setting_enabled(value):
@@ -280,14 +353,14 @@ def setting_enabled(value):
         return False
 
 
-def read_headset_calibration(document, path):
+def read_headset_calibration(document, path, translate=Translator("en-US")):
     legacy = not document.has_section(CALIBRATION_SECTION)
     if legacy:
         try:
-            document = SettingsFile.read(path.with_name("dcs-eyes-calibration.ini"))
+            document = SettingsFile.read(path.with_name(LEGACY_CALIBRATION))
         except (OSError, UnicodeError) as error:
             values = {key: default for _, key, default, *_ in CALIBRATION_FIELDS}
-            return values, False, f"Could not read legacy headset calibration. {error}"
+            return values, False, translate("Could not read legacy headset calibration. {error}", error=error)
     entries = {}
     duplicate = False
     for _, key, value in document.section_entries(CALIBRATION_SECTION):
@@ -320,10 +393,10 @@ def read_headset_calibration(document, path):
         values[key] = value
     if valid:
         status = "Loaded from the legacy calibration file." if legacy else "Headset calibration saved."
-        return values, True, status
+        return values, True, translate(status)
     if document.has_section(CALIBRATION_SECTION):
-        return values, False, "Stored calibration is incomplete or invalid. Check the values before saving."
-    return values, False, "No saved headset calibration. Showing defaults."
+        return values, False, translate("Stored calibration is incomplete or invalid. Check the values before saving.")
+    return values, False, translate("No saved headset calibration. Showing defaults.")
 
 
 @dataclass(frozen=True)
@@ -571,7 +644,7 @@ class Telemetry:
 
 class Plot(tk.Canvas):
     def __init__(self, parent, gaze=False):
-        super().__init__(parent, width=350, height=140, background="#f5f8fc", highlightthickness=0)
+        super().__init__(parent, width=270, height=185, background="#f7f9fd", highlightthickness=0)
         self.gaze = gaze
         self.trail = deque(maxlen=20)
         self.target = None
@@ -588,10 +661,10 @@ class Plot(tk.Canvas):
         self.delete("all")
         width = self.winfo_width()
         height = self.winfo_height()
-        left, top, right, bottom = 30, 20, width - 22, height - 22
+        left, top, right, bottom = 44, 18, width - 18, height - 24
         if right <= left or bottom <= top:
             return
-        self.create_rectangle(left, top, right, bottom, fill="#ffffff", outline="#b7c4d4")
+        self.create_rectangle(left, top, right, bottom, fill=SURFACE, outline=LINE)
         for fraction in (0.25, 0.5, 0.75):
             x = left + fraction * (right - left)
             y = top + fraction * (bottom - top)
@@ -625,7 +698,7 @@ class Plot(tk.Canvas):
             self.create_oval(x - 7, y - 7, x + 7, y + 7, outline="#26578a", width=2)
         if points:
             x, y = points[-1]
-            self.create_oval(x - 4, y - 4, x + 4, y + 4, fill="#085bba", outline="#085bba")
+            self.create_oval(x - 4, y - 4, x + 4, y + 4, fill=ACCENT, outline=ACCENT)
 
 
 @dataclass
@@ -636,6 +709,9 @@ class BindingControls:
     menu: ttk.Combobox
     spin: ttk.Spinbox
     record: ttk.Button
+    row: tk.Frame
+    label: ttk.Label
+    required: bool
     device_key: str = "none"
     device_label: str = "None"
 
@@ -648,15 +724,16 @@ class RecordingRequest:
 
 
 class CockpitWindow:
-    def __init__(self, parent, directory):
+    def __init__(self, parent, directory, translate):
+        self.tr = translate
         self.root = tk.Toplevel(parent)
-        self.root.title("Cockpit configurations")
+        self.root.title(self.tr("Cockpit configurations"))
         self.root.geometry("740x430")
         self.directory = directory
         self.dcs = cockpit_config.export_cockpit.default_dcs_folder()
         self.entries = []
         self.files = None
-        self.status = tk.StringVar(value="Import a cockpit JSON file or export an installed aircraft module.")
+        self.status = tk.StringVar(value=self.tr("Import a cockpit JSON file or export an installed aircraft module."))
         self.automatic_status = tk.StringVar()
         self.results = SimpleQueue()
 
@@ -668,7 +745,7 @@ class CockpitWindow:
                                   selectmode="browse")
         for key, label, width in (("aircraft", "DCS unit type", 195), ("module", "Module", 165),
                                   ("controls", "Controls", 70), ("source", "File", 100)):
-            self.table.heading(key, text=label)
+            self.table.heading(key, text=self.tr(label))
             self.table.column(key, width=width)
         scrollbar = ttk.Scrollbar(frame, orient="vertical", command=self.table.yview)
         self.table.configure(yscrollcommand=scrollbar.set)
@@ -676,10 +753,10 @@ class CockpitWindow:
         scrollbar.grid(row=0, column=1, sticky="ns")
         buttons = ttk.Frame(frame)
         buttons.grid(row=1, column=0, columnspan=2, sticky="w", pady=(8, 4))
-        self.import_button = ttk.Button(buttons, text="Load or update JSON…", command=self.import_file)
+        self.import_button = ttk.Button(buttons, text=self.tr("Load or update JSON…"), command=self.import_file)
         self.import_button.pack(side="left", padx=(0, 6))
-        ttk.Button(buttons, text="Save selected JSON as…", command=self.save_file).pack(side="left", padx=(0, 6))
-        self.export_button = ttk.Button(buttons, text="Export DCS module…", command=self.export_module)
+        ttk.Button(buttons, text=self.tr("Save selected JSON as…"), command=self.save_file).pack(side="left", padx=(0, 6))
+        self.export_button = ttk.Button(buttons, text=self.tr("Export DCS module…"), command=self.export_module)
         self.export_button.pack(side="left")
         ttk.Label(frame, textvariable=self.status, wraplength=690).grid(row=2, column=0, sticky="w")
         ttk.Label(frame, textvariable=self.automatic_status, wraplength=690).grid(row=3, column=0, sticky="w")
@@ -699,7 +776,7 @@ class CockpitWindow:
         else:
             self.export_button.state(["!disabled"])
             self.import_button.state(["!disabled"])
-            self.status.set(message if not error else f"Could not export this cockpit. {message}")
+            self.status.set(message if not error else self.tr("Could not export this cockpit. {error}", error=message))
         try:
             files = tuple((path, path.stat().st_mtime_ns, path.stat().st_size)
                           for folder in (cockpit_config.DEFAULTS, cockpit_config.CUSTOM)
@@ -711,14 +788,14 @@ class CockpitWindow:
                     self.table.delete(item)
                 for entry in self.entries:
                     self.table.insert("", "end", iid=entry.unit_type, values=(
-                        entry.unit_type, entry.module, entry.controls, "Custom" if entry.custom else "Bundled"))
+                        entry.unit_type, entry.module, entry.controls, self.tr("Custom" if entry.custom else "Bundled")))
                 if selected and self.table.exists(selected):
                     self.table.selection_set(selected)
                 self.files = files
             with (self.directory / cockpit_config.EXPORT_LOG).open("rb") as log:
                 log.seek(max(0, log.seek(0, 2) - 8192))
                 lines = log.read().decode("utf-8", errors="replace").splitlines()
-                self.automatic_status.set(f"Startup scan · {lines[-1]}" if lines else "")
+                self.automatic_status.set(self.tr("Startup scan · {result}", result=lines[-1]) if lines else "")
         except FileNotFoundError:
             pass
         except OSError as error:
@@ -726,44 +803,44 @@ class CockpitWindow:
         self.job = self.root.after(1000, self.poll)
 
     def import_file(self):
-        chosen = filedialog.askopenfilename(parent=self.root, title="Load a cockpit controls JSON",
-                                            filetypes=[("Cockpit JSON", "*.json")])
+        chosen = filedialog.askopenfilename(parent=self.root, title=self.tr("Load a cockpit controls JSON"),
+                                            filetypes=[(self.tr("Cockpit JSON"), "*.json")])
         if chosen:
             try:
                 data = cockpit_config.load(Path(chosen))
                 _, unit, count = cockpit_config.validate(data)
                 cockpit_config.save(data, cockpit_config.installed_path(self.directory, unit))
-                self.status.set(f"Saved {unit} with {count} controls.")
+                self.status.set(self.tr("Saved {unit} with {count} controls.", unit=unit, count=count))
             except (OSError, ValueError) as error:
-                self.status.set(f"Could not load cockpit file. {error}")
+                self.status.set(self.tr("Could not load cockpit file. {error}", error=error))
 
     def save_file(self):
         selected = next(iter(self.table.selection()), None)
         if selected is None:
-            self.status.set("Select an aircraft first.")
+            self.status.set(self.tr("Select an aircraft first."))
             return
-        chosen = filedialog.asksaveasfilename(parent=self.root, title="Save cockpit controls",
+        chosen = filedialog.asksaveasfilename(parent=self.root, title=self.tr("Save cockpit controls"),
                                              defaultextension=".json", initialfile="controls.json",
-                                             filetypes=[("Cockpit JSON", "*.json")])
+                                             filetypes=[(self.tr("Cockpit JSON"), "*.json")])
         if chosen:
             try:
                 entry = next(item for item in self.entries if item.unit_type == selected)
                 cockpit_config.save(cockpit_config.load(entry.path), Path(chosen))
-                self.status.set(f"Saved {entry.unit_type} to {chosen}.")
+                self.status.set(self.tr("Saved {unit} to {path}.", unit=entry.unit_type, path=chosen))
             except (OSError, ValueError) as error:
-                self.status.set(f"Could not save cockpit file. {error}")
+                self.status.set(self.tr("Could not save cockpit file. {error}", error=error))
 
     def export_module(self):
-        dcs = filedialog.askdirectory(parent=self.root, title="Select the DCS World installation",
+        dcs = filedialog.askdirectory(parent=self.root, title=self.tr("Select the DCS World installation"),
                                       initialdir=self.dcs or "")
         if not dcs:
             return
         self.dcs = dcs
-        module = filedialog.askdirectory(parent=self.root, title="Select an aircraft module folder",
+        module = filedialog.askdirectory(parent=self.root, title=self.tr("Select an aircraft module folder"),
                                          initialdir=Path(dcs) / "Mods" / "aircraft")
         if not module:
             return
-        self.status.set(f"Exporting {Path(module).name}…")
+        self.status.set(self.tr("Exporting {module}…", module=Path(module).name))
         self.export_button.state(["disabled"])
         self.import_button.state(["disabled"])
 
@@ -775,19 +852,29 @@ class CockpitWindow:
             except (OSError, RuntimeError, ValueError) as error:
                 self.results.put((True, str(error)))
             else:
-                self.results.put((False, f"Saved {unit} with {count} controls."))
+                self.results.put((False, self.tr("Saved {unit} with {count} controls.", unit=unit, count=count)))
 
         threading.Thread(target=work, name="Cockpit export").start()
 
 
 class SettingsWindow:
-    def __init__(self, root, config, telemetry, deployment=None):
+    def __init__(self, root, config, telemetry, deployment=None, language="en-US"):
         self.root = root
+        self.language = language
+        self.tr = Translator(language)
         self.config = config
         self.telemetry = telemetry
         self.cockpit_window = None
         self.deployment = deployment
         self.deployment_status = tk.StringVar()
+        self.setup_install_status = tk.StringVar()
+        self.setup_install_hint = tk.StringVar()
+        self.setup_heading = tk.StringVar()
+        self.setup_hint = tk.StringVar()
+        self.setup_step = None
+        self.setup_panels = {}
+        self.setup_install_ready = deployment is None
+        self.dcs_connected = False
         self.deployment_profile = None
         self.deployment_pending = False
         self.deployment_results = SimpleQueue()
@@ -804,9 +891,12 @@ class SettingsWindow:
         self.calibration_baseline = {}
         self.saved_calibration_status = ""
         self.calibration_saved_seen = False
-        self.cockpit_depth_correction = tk.BooleanVar(value=False)
+        self.calibration_valid = False
+        self.calibration_progress = None
+        self.calibration_summary = tk.StringVar()
+        self.cockpit_depth_correction = tk.BooleanVar(value=True)
         self.show_depth_in_vr = tk.BooleanVar(value=False)
-        self.cockpit_snap = tk.BooleanVar(value=False)
+        self.cockpit_snap = tk.BooleanVar(value=True)
         self.cockpit_snap_degrees = tk.StringVar(value=DEFAULTS[COCKPIT_SNAP_DEGREES_SETTING])
         self.show_cockpit_snap = tk.BooleanVar(value=False)
         self.baseline = None
@@ -815,16 +905,17 @@ class SettingsWindow:
         self.live_view = None
         self.recording_available = False
         self.recording_request = None
+        self.keyboard_dialog = None
         self.recording_id = secrets.randbelow(MAX_RECORD_ID)
         self.settings_status = tk.StringVar()
         self.calibration_status = tk.StringVar()
-        self.recording_status = tk.StringVar(value="Start DCS in OpenXR to record joystick buttons.")
-        self.connection_status = tk.StringVar(value="Waiting for DCS Eyes")
-        self.activity_status = tk.StringVar(value="Live data is unavailable")
+        self.recording_status = tk.StringVar(value=self.tr("Start DCS in VR to record a joystick button."))
+        self.connection_status = tk.StringVar(value=self.tr("Waiting for DCS"))
+        self.activity_status = tk.StringVar(value=self.tr("Live data is unavailable"))
         self.view_status = tk.StringVar()
         self.depth_status = tk.StringVar()
         self.snap_status = tk.StringVar()
-        self.gaze_value = tk.StringVar(value="Yaw —   Pitch —")
+        self.gaze_value = tk.StringVar(value=self.tr("Yaw —   Pitch —"))
         self.cursor_value = tk.StringVar(value="X —   Y —")
         self.build()
         self.refresh_deployment()
@@ -836,183 +927,524 @@ class SettingsWindow:
 
     def build(self):
         self.root.title("DCS Eyes")
-        self.root.geometry("1080x710")
-        frame = ttk.Frame(self.root, padding=18)
-        frame.pack(fill="both", expand=True)
-        frame.columnconfigure(0, weight=1, minsize=545)
-        frame.columnconfigure(1, weight=1, minsize=325)
-        frame.rowconfigure(2, weight=1)
+        self.root.iconbitmap(default=str(Path(__file__).with_name("dcs-eyes.ico")))
+        self.root.geometry("1040x750")
+        self.root.minsize(900, 640)
+        self.configure_theme()
+        self.root.columnconfigure(1, weight=1)
+        self.root.rowconfigure(0, weight=1)
 
-        ttk.Label(frame, text="DCS Eyes", font="TkHeadingFont").grid(row=0, column=0, sticky="w", pady=(0, 12))
-        ttk.Label(frame, textvariable=self.connection_status).grid(row=0, column=1, sticky="e", pady=(0, 12))
+        navigation = ttk.Frame(self.root, width=186, padding=(16, 24, 16, 16), style="Sidebar.TFrame")
+        navigation.grid(row=0, column=0, sticky="ns")
+        navigation.pack_propagate(False)
+        ttk.Label(navigation, text="DCS Eyes", style="Brand.Sidebar.TLabel").pack(anchor="w", padx=8, pady=(0, 24))
+        self.connection_label = ttk.Label(navigation, textvariable=self.connection_status, style="Status.Sidebar.TLabel")
+        self.connection_label.pack(side="bottom", anchor="w", padx=8)
 
-        if self.deployment is not None:
-            install = ttk.LabelFrame(frame, text="OpenXR layer", padding=(10, 6))
-            install.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(0, 12))
-            ttk.Label(install, textvariable=self.deployment_status, wraplength=900).pack(anchor="w")
-            buttons = ttk.Frame(install)
-            buttons.pack(anchor="w", pady=(5, 0))
-            self.install_button = ttk.Button(buttons, command=lambda: self.deploy("install"))
-            self.install_button.pack(side="left", padx=(0, 6))
-            self.remove_button = ttk.Button(buttons, text="Remove", command=lambda: self.deploy("uninstall"))
-            self.remove_button.pack(side="left", padx=(0, 6))
-            self.profile_button = ttk.Button(buttons, text="Select custom profile…", command=self.select_profile)
-            self.profile_button.pack(side="left", padx=(0, 6))
-            ttk.Button(buttons, text="Refresh", command=self.refresh_deployment).pack(side="left")
+        main = ttk.Frame(self.root)
+        main.grid(row=0, column=1, sticky="nsew")
+        main.columnconfigure(0, weight=1)
+        main.rowconfigure(1, weight=1)
+        header = ttk.Frame(main, padding=(26, 20, 26, 12))
+        header.grid(row=0, column=0, sticky="ew")
+        self.page_title = tk.StringVar()
+        self.page_description = tk.StringVar()
+        ttk.Label(header, textvariable=self.page_title, style="PageTitle.TLabel").pack(anchor="w")
+        ttk.Label(header, textvariable=self.page_description, style="Muted.TLabel", wraplength=590).pack(
+            anchor="w", pady=(3, 0))
 
-        controls = ttk.Frame(frame, padding=(0, 0, 14, 0))
-        controls.grid(row=2, column=0, sticky="nsew")
-        controls.columnconfigure(0, weight=1)
-        controls.rowconfigure(0, weight=1)
-        viewport = ttk.Frame(controls)
-        viewport.grid(row=0, column=0, sticky="nsew")
-        background = ttk.Style(viewport).lookup("TFrame", "background")
-        canvas = tk.Canvas(viewport, width=1, height=1, highlightthickness=0, background=background)
-        scrollbar = ttk.Scrollbar(viewport, orient="vertical", command=canvas.yview)
-        canvas.configure(yscrollcommand=scrollbar.set)
-        scrollbar.pack(side="right", fill="y")
-        canvas.pack(side="left", fill="both", expand=True)
+        deck = ttk.Frame(main)
+        deck.grid(row=1, column=0, sticky="nsew")
+        deck.columnconfigure(0, weight=1)
+        deck.rowconfigure(0, weight=1)
+        self.pages = {}
+        self.page_canvases = {}
+        self.page_buttons = {}
+        self.page_descriptions = {}
+        self.active_page = None
+        for title, description, build in (
+            ("Setup", "Get DCS Eyes ready and choose how you’ll control the cursor.", self.build_setup),
+            ("Advanced", "Fine-tune the cursor, menu shortcuts, and headset calibration.", self.build_advanced),
+            ("Diagnostics", "Check tracking, see what the cursor is doing, and turn on headset overlays.", self.build_diagnostics),
+        ):
+            button = ttk.Button(navigation, text=self.tr(title), style="Nav.TButton",
+                                command=lambda page=title: self.show_page(page))
+            button.pack(fill="x", pady=(0, 4))
+            self.page_buttons[title] = button
+            self.page_descriptions[title] = description
+            build(self.scroll_page(deck, title))
+
+        footer = ttk.Frame(main, padding=(24, 12), style="Card.TFrame")
+        footer.grid(row=2, column=0, sticky="ew")
+        footer.columnconfigure(0, weight=1)
+        ttk.Label(footer, textvariable=self.settings_status, style="Muted.Card.TLabel", wraplength=420).grid(
+            row=0, column=0, sticky="w", padx=(0, 18))
+        ttk.Button(footer, text=self.tr("Reload settings"), command=self.load_settings).grid(
+            row=0, column=1, padx=(0, 8), sticky="e")
+        self.save_button = ttk.Button(footer, text=self.tr("Save changes"), style="Primary.TButton", command=self.save_settings)
+        self.save_button.grid(row=0, column=2, sticky="e")
+        self.show_page("Setup")
+        self.root.update_idletasks()
+
+    def configure_theme(self):
+        style = ttk.Style(self.root)
+        style.theme_use("clam")
+        available_fonts = tkfont.families(self.root)
+        preferred = ("Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI") if self.language == "zh-CN" else ("Inter", "Segoe UI")
+        family = next((name for name in preferred if name in available_fonts),
+                      tkfont.nametofont("TkDefaultFont").actual("family"))
+        normal = (family, 10)
+        style.configure(".", font=normal, background=PAGE_BACKGROUND, foreground=INK)
+        style.configure("TFrame", background=PAGE_BACKGROUND)
+        style.configure("TLabel", background=PAGE_BACKGROUND, foreground=INK)
+        style.configure("PageTitle.TLabel", font=(family, 24, "bold"))
+        style.configure("Muted.TLabel", foreground=MUTED_INK)
+        style.configure("Card.TFrame", background=SURFACE)
+        style.configure("Card.TLabel", background=SURFACE, foreground=INK)
+        style.configure("CardTitle.Card.TLabel", font=(family, 13, "bold"))
+        style.configure("Muted.Card.TLabel", foreground=MUTED_INK)
+        style.configure("Caption.Card.TLabel", foreground=MUTED_INK, font=(family, 9))
+        style.configure("Required.Card.TLabel", background=EMBER_BACKGROUND, foreground="#8c3c16")
+        style.configure("Setup.Card.TLabel", font=(family, 11, "bold"))
+        style.configure("Card.TCheckbutton", background=SURFACE, foreground=INK, padding=(0, 4), indicatorsize=15)
+        style.configure("Sidebar.TFrame", background=SIDEBAR)
+        style.configure("Sidebar.TLabel", background=SIDEBAR, foreground="#f2f6ff")
+        style.configure("Brand.Sidebar.TLabel", font=(family, 18, "bold"))
+        style.configure("Status.Sidebar.TLabel", foreground="#b9cbe5", font=(family, 9))
+        style.configure("Connected.Sidebar.TLabel", foreground="#9ce5c9", font=(family, 9))
+        style.configure("TButton", background=SURFACE, foreground=INK, bordercolor=LINE,
+                        lightcolor=LINE, darkcolor=LINE, padding=(10, 6))
+        style.map("TButton", background=[("pressed", "#e5ecf8"), ("active", "#f2f6fc")],
+                  foreground=[("disabled", "#77859a")])
+        style.configure("Compact.TButton", padding=(7, 5))
+        style.configure("Primary.TButton", background=ACCENT, foreground="#ffffff", bordercolor=ACCENT,
+                        lightcolor=ACCENT, darkcolor=ACCENT, padding=(14, 7))
+        style.map("Primary.TButton", background=[("disabled", "#e4eaf3"), ("pressed", "#19449f"), ("active", "#1b4dbb")],
+                  foreground=[("disabled", "#657691")])
+        style.configure("Nav.TButton", anchor="w", background=SIDEBAR, foreground="#dbe6f7", padding=(11, 9),
+                        bordercolor=SIDEBAR, lightcolor=SIDEBAR, darkcolor=SIDEBAR)
+        style.map("Nav.TButton", background=[("active", "#243958"), ("pressed", "#2b4062")])
+        style.configure("Selected.Nav.TButton", background="#284671", foreground="#ffffff",
+                        bordercolor="#284671", lightcolor="#284671", darkcolor="#284671",
+                        font=(family, 10, "bold"))
+        style.configure("TEntry", fieldbackground="#f7f9fc", padding=5, bordercolor=LINE,
+                        lightcolor=LINE, darkcolor=LINE)
+        style.configure("TCombobox", fieldbackground="#f7f9fc", padding=4, bordercolor=LINE,
+                        lightcolor=LINE, darkcolor=LINE, background="#eef3fa")
+        style.configure("TSpinbox", fieldbackground="#f7f9fc", padding=4, bordercolor=LINE,
+                        lightcolor=LINE, darkcolor=LINE, background="#eef3fa")
+        style.configure("Page.Vertical.TScrollbar", arrowsize=11, background="#bdcbe0", troughcolor=PAGE_BACKGROUND,
+                        bordercolor=PAGE_BACKGROUND, lightcolor=PAGE_BACKGROUND, darkcolor=PAGE_BACKGROUND)
+
+    def scroll_page(self, deck, name):
+        page = ttk.Frame(deck, padding=(24, 0, 12, 0))
+        page.columnconfigure(0, weight=1)
+        page.rowconfigure(0, weight=1)
+        canvas = tk.Canvas(page, highlightthickness=0, background=PAGE_BACKGROUND, yscrollincrement=24)
+        bar = ttk.Scrollbar(page, orient="vertical", style="Page.Vertical.TScrollbar", command=canvas.yview)
+        canvas.grid(row=0, column=0, sticky="nsew")
+        bar.grid(row=0, column=1, sticky="ns", padx=(8, 0))
+
+        def set_scrollbar(first, last):
+            bar.set(first, last)
+            if float(first) <= 0.0 and float(last) >= 1.0:
+                bar.grid_remove()
+            else:
+                bar.grid()
+
+        canvas.configure(yscrollcommand=set_scrollbar)
         form = ttk.Frame(canvas)
-        form.columnconfigure(0, weight=1)
-        form_item = canvas.create_window(0, 0, window=form, anchor="nw")
-        form.bind("<Configure>", lambda _event: canvas.configure(scrollregion=canvas.bbox(form_item)))
-        canvas.bind("<Configure>", lambda event: canvas.itemconfigure(form_item, width=event.width))
+        item = canvas.create_window(0, 0, window=form, anchor="nw")
+        form.bind("<Configure>", lambda _event: canvas.configure(scrollregion=canvas.bbox(item)))
+        canvas.bind("<Configure>", lambda event: canvas.itemconfigure(item, width=event.width))
 
-        def inside_form(widget):
+        def in_form(widget):
             return str(widget).startswith(f"{form}.")
 
-        def scroll_settings(event):
-            if event.delta and (event.widget in (canvas, scrollbar) or inside_form(event.widget)):
-                units = max(1, abs(event.delta) // 120)
-                canvas.yview_scroll(-units if event.delta > 0 else units, "units")
+        def scroll(event):
+            if self.active_page == name and event.delta and (event.widget in (canvas, bar) or in_form(event.widget)):
+                steps = max(1, abs(event.delta) // 120)
+                canvas.yview_scroll(-steps if event.delta > 0 else steps, "units")
                 return "break"
 
-        def reveal_setting(event):
-            if inside_form(event.widget):
+        def reveal(event):
+            if self.active_page == name and in_form(event.widget):
                 top = event.widget.winfo_rooty() - canvas.winfo_rooty()
                 bottom = top + event.widget.winfo_height()
                 if top < 0:
                     canvas.yview_moveto((canvas.canvasy(0) + top) / form.winfo_height())
                 elif bottom > canvas.winfo_height():
-                    canvas.yview_moveto((canvas.canvasy(0) + bottom - canvas.winfo_height()) / form.winfo_height())
+                    canvas.yview_moveto((canvas.canvasy(0) + bottom - canvas.winfo_height() + 24) / form.winfo_height())
 
-        self.root.bind("<MouseWheel>", scroll_settings, add=True)
-        self.root.bind("<FocusIn>", reveal_setting, add=True)
+        self.root.bind("<MouseWheel>", scroll, add=True)
+        self.root.bind("<FocusIn>", reveal, add=True)
+        self.pages[name] = page
+        self.page_canvases[name] = canvas
+        return form
 
-        binding_box = ttk.LabelFrame(form, text="Bindings", padding=12)
-        binding_box.grid(row=0, column=0, sticky="ew")
-        binding_box.columnconfigure(2, weight=1)
-        for column, label in enumerate(("Action", "Keyboard", "Joystick device", "Button")):
-            ttk.Label(binding_box, text=label).grid(row=0, column=column, sticky="w", padx=(0, 7), pady=(0, 6))
-        for row, (label, action, default) in enumerate(ACTIONS, 1):
-            key, device, button = tk.StringVar(value=default), tk.StringVar(value="None"), tk.StringVar(value="1")
-            ttk.Label(binding_box, text=label).grid(row=row, column=0, sticky="w", padx=(0, 9), pady=4)
-            ttk.Entry(binding_box, textvariable=key, width=16).grid(row=row, column=1, sticky="ew", padx=(0, 7))
-            menu = ttk.Combobox(binding_box, textvariable=device, width=17, values=("None",))
-            menu.grid(row=row, column=2, sticky="ew", padx=(0, 7))
-            spin = ttk.Spinbox(binding_box, textvariable=button, from_=1, to=128, width=5)
-            spin.grid(row=row, column=3, sticky="ew", padx=(0, 7))
-            record = ttk.Button(binding_box, text="Record…", width=9, state="disabled",
+    def show_page(self, name):
+        if name == self.active_page:
+            return
+        if self.active_page is not None:
+            self.pages[self.active_page].grid_remove()
+            self.page_buttons[self.active_page].configure(style="Nav.TButton")
+        self.active_page = name
+        self.page_title.set(self.tr(name))
+        self.page_description.set(self.tr(self.page_descriptions[name]))
+        self.page_buttons[name].configure(style="Selected.Nav.TButton")
+        self.pages[name].grid(row=0, column=0, sticky="nsew")
+        if name == "Diagnostics":
+            self.gaze_plot.redraw()
+            self.cursor_plot.redraw()
+
+    def card(self, parent, title):
+        border = tk.Frame(parent, background=LINE, padx=1, pady=1)
+        card = ttk.Frame(border, style="Card.TFrame", padding=(16, 12))
+        card.pack(fill="both", expand=True)
+        ttk.Label(card, text=self.tr(title), style="CardTitle.Card.TLabel").pack(anchor="w", pady=(0, 8))
+        return border, card
+
+    def section(self, parent, title, setup_step=None):
+        border, card = self.card(parent, title)
+        border.pack(fill="x", pady=(0, 12))
+        if setup_step is not None:
+            border.configure(padx=2, pady=2)
+            self.setup_panels[setup_step] = border
+        return card
+
+    def build_setup(self, page):
+        guide = self.section(page, "Setup guide")
+        summary = ttk.Frame(guide, style="Card.TFrame")
+        summary.pack(fill="x")
+        summary.columnconfigure(0, weight=1)
+        ttk.Label(summary, textvariable=self.setup_heading, style="Setup.Card.TLabel").grid(row=0, column=0, sticky="w")
+        ttk.Label(summary, textvariable=self.setup_hint, style="Muted.Card.TLabel", wraplength=445).grid(
+            row=1, column=0, sticky="w", padx=(0, 12), pady=(3, 0))
+        self.setup_jump = ttk.Button(summary, text=self.tr("Go to step"), command=self.show_setup_step)
+        self.setup_jump.grid(row=0, column=1, rowspan=2, sticky="e")
+
+        if self.deployment is not None:
+            install = self.section(page, "DCS installation", "install")
+            content = ttk.Frame(install, style="Card.TFrame")
+            content.pack(fill="x")
+            content.columnconfigure(0, weight=1)
+            ttk.Label(content, textvariable=self.setup_install_status, style="Card.TLabel").grid(
+                row=0, column=0, sticky="w")
+            ttk.Label(content, textvariable=self.setup_install_hint, style="Muted.Card.TLabel", wraplength=420).grid(
+                row=1, column=0, sticky="w", pady=(4, 0), padx=(0, 14))
+            self.install_button = ttk.Button(content, style="Primary.TButton", command=lambda: self.deploy("install"))
+            self.install_button.grid(row=0, column=1, rowspan=2, sticky="e")
+
+        connection = self.section(page, "DCS connection", "connect")
+        ttk.Label(connection, textvariable=self.connection_status, style="Card.TLabel").pack(anchor="w")
+        ttk.Label(connection, text=self.tr("Launch DCS in OpenXR VR with Use Mouse enabled in its VR settings."),
+                  style="Muted.Card.TLabel", wraplength=590).pack(anchor="w", pady=(3, 0))
+
+        controls = self.section(page, "Mouse controls", "bindings")
+        self.build_bindings(controls, SETUP_ACTIONS, required=True)
+        for hint in ("Assign a keyboard shortcut, a joystick button, or both to each action, then save.",
+                     "Tap Gaze control to turn it on or off. Hold it to use gaze temporarily.",
+                     "Use the same VR recenter shortcut here and in DCS."):
+            ttk.Label(controls, text=self.tr(hint), style="Muted.Card.TLabel", wraplength=590).pack(
+                anchor="w", pady=(5, 0))
+
+        calibration = self.section(page, "VR calibration", "calibration")
+        ttk.Label(calibration, textvariable=self.calibration_summary, style="Setup.Card.TLabel").pack(anchor="w")
+        instructions = (
+            "Put on the headset, focus DCS, and tap Gaze control to turn it on.",
+            "Hold both click bindings for 3 seconds. Release them when the first dot appears.",
+            "Look steadily at each of the nine dots until the tone. DCS Eyes saves the result automatically.",
+        )
+        for index, instruction in enumerate(instructions, 1):
+            ttk.Label(calibration, text=f"{index}. {self.tr(instruction)}", style="Card.TLabel", wraplength=590).pack(
+                anchor="w", pady=(5, 0))
+        ttk.Label(calibration, text=self.tr("Tap Gaze control to cancel. Repeat calibration if your headset fit changes."),
+                  style="Muted.Card.TLabel", wraplength=590).pack(anchor="w", pady=(7, 0))
+
+    def build_bindings(self, card, actions, required=False):
+        bindings = ttk.Frame(card, style="Card.TFrame")
+        bindings.pack(fill="x")
+        bindings.columnconfigure(3, weight=1)
+        for column, label in ((0, "Action"), (1, "Keyboard shortcut"), (3, "Joystick"), (4, "Button")):
+            ttk.Label(bindings, text=self.tr(label), style="Caption.Card.TLabel").grid(
+                row=0, column=column, sticky="w", padx=(5, 4), pady=(0, 5))
+        for row, (label, action) in enumerate(actions, 1):
+            key = tk.StringVar()
+            device, button = tk.StringVar(value=self.tr("None")), tk.StringVar(value="1")
+            outline = tk.Frame(bindings, background=SURFACE, highlightthickness=1, highlightbackground=SURFACE)
+            outline.grid(row=row, column=0, columnspan=7, sticky="nsew", pady=(0, 3))
+            title = ttk.Label(bindings, text=self.tr(label), style="Card.TLabel")
+            title.grid(row=row, column=0, sticky="w", padx=(6, 8), pady=(4, 7))
+            ttk.Entry(bindings, textvariable=key, width=12).grid(row=row, column=1, sticky="ew", padx=(0, 4), pady=(4, 7))
+            ttk.Button(bindings, text=self.tr("Record key"), style="Compact.TButton",
+                       command=lambda name=action: self.record_keyboard(name)).grid(
+                row=row, column=2, sticky="ew", padx=(0, 8), pady=(4, 7))
+            menu = ttk.Combobox(bindings, textvariable=device, width=10, values=(self.tr("None"),))
+            menu.grid(row=row, column=3, sticky="ew", padx=(0, 4), pady=(4, 7))
+            spin = ttk.Spinbox(bindings, textvariable=button, from_=1, to=128, width=4)
+            spin.grid(row=row, column=4, sticky="ew", padx=(0, 4), pady=(4, 7))
+            record = ttk.Button(bindings, text=self.tr("Record stick"), style="Compact.TButton", state="disabled",
                                 command=lambda name=action: self.record_button(name))
-            record.grid(row=row, column=4, sticky="ew")
-            self.bindings[action] = BindingControls(key, device, button, menu, spin, record)
-            device.trace_add("write", lambda *_args, name=action: self.update_button(name))
-        status_row = len(ACTIONS) + 1
-        ttk.Label(binding_box, text="Select a joystick by name, index or GUID. Recenter menu can share DCS's recenter binding.",
-                  wraplength=460).grid(row=status_row, column=0, columnspan=5, sticky="w", pady=(7, 0))
-        ttk.Label(binding_box, textvariable=self.recording_status, wraplength=460).grid(
-            row=status_row + 1, column=0, columnspan=5, sticky="w", pady=(6, 0))
-        ttk.Button(binding_box, text="Refresh device list", command=self.refresh_devices).grid(
-            row=status_row + 2, column=0, columnspan=5, sticky="w", pady=(6, 0))
+            record.grid(row=row, column=5, sticky="ew", padx=(0, 4), pady=(4, 7))
+            ttk.Button(bindings, text=self.tr("Clear"), style="Compact.TButton",
+                       command=lambda name=action: self.clear_binding(name)).grid(
+                row=row, column=6, sticky="ew", padx=(0, 6), pady=(4, 7))
+            self.bindings[action] = BindingControls(key, device, button, menu, spin, record, outline, title, required)
+            for variable in (key, device, button):
+                variable.trace_add("write", lambda *_args, name=action: self.update_binding(name))
+        feedback = ttk.Frame(card, style="Card.TFrame")
+        feedback.pack(fill="x", pady=(8, 0))
+        ttk.Label(feedback, textvariable=self.recording_status, style="Muted.Card.TLabel", wraplength=455).pack(
+            side="left", anchor="w")
+        if required:
+            ttk.Button(feedback, text=self.tr("Refresh joysticks"), command=self.refresh_devices).pack(side="right")
 
-        gaze_box = ttk.LabelFrame(form, text="Gaze", padding=12)
-        gaze_box.grid(row=1, column=0, sticky="ew", pady=(14, 0))
-        for row, (label, key, default, low, high) in enumerate(GAZE_FIELDS):
-            value = self.gaze[key] = tk.StringVar(value=default)
-            ttk.Label(gaze_box, text=label).grid(row=row, column=0, sticky="w", padx=(0, 12), pady=3)
-            ttk.Entry(gaze_box, textvariable=value, width=11).grid(row=row, column=1, sticky="ew")
-            ttk.Label(gaze_box, text=f"{low:g} to {high:g}").grid(row=row, column=2, sticky="w", padx=(9, 0))
-        ttk.Checkbutton(gaze_box, text="Stereo depth correction (experimental)",
-                        variable=self.cockpit_depth_correction).grid(
-            row=len(GAZE_FIELDS), column=0, columnspan=3, sticky="w", pady=(6, 0))
-        ttk.Checkbutton(gaze_box, text="Show depth in VR", variable=self.show_depth_in_vr).grid(
-            row=len(GAZE_FIELDS) + 1, column=0, columnspan=3, sticky="w")
-        snap_row = len(GAZE_FIELDS) + 2
-        ttk.Checkbutton(gaze_box, text="Snap to cockpit controls", variable=self.cockpit_snap).grid(
-            row=snap_row, column=0, sticky="w", pady=(6, 0))
-        ttk.Entry(gaze_box, textvariable=self.cockpit_snap_degrees, width=11).grid(
-            row=snap_row, column=1, sticky="ew", pady=(6, 0))
-        ttk.Label(gaze_box, text="degrees (0 = off)").grid(row=snap_row, column=2, sticky="w", padx=(9, 0), pady=(6, 0))
-        ttk.Checkbutton(gaze_box, text="Show snapping points in VR", variable=self.show_cockpit_snap).grid(
-            row=snap_row + 1, column=0, columnspan=3, sticky="w")
+    def build_advanced(self, page):
+        menu = self.section(page, "Menu shortcuts")
+        self.build_bindings(menu, ACTIONS[4:])
 
-        headset_box = ttk.LabelFrame(form, text="Headset calibration", padding=12)
-        headset_box.grid(row=2, column=0, sticky="ew", pady=(14, 0))
+        tuning = self.section(page, "Pointer tuning")
+        fields = ttk.Frame(tuning, style="Card.TFrame")
+        fields.pack(fill="x")
+        for column, group in enumerate((GAZE_FIELDS[:5], GAZE_FIELDS[5:])):
+            group_frame = ttk.Frame(fields, style="Card.TFrame")
+            group_frame.grid(row=0, column=column, sticky="nw", padx=(0, 24) if column == 0 else 0)
+            for row, (label, key, default, low, high) in enumerate(group):
+                value = self.gaze[key] = tk.StringVar(value=default)
+                hint = self.tr("notches/rad") if key == "HeadScrollGain" else self.tr("{low:g} to {high:g}", low=low, high=high)
+                self.add_numeric_field(group_frame, row, label, value, hint)
+
+        cockpit = self.section(page, "Cockpit behavior")
+        ttk.Checkbutton(cockpit, text=self.tr("Snap to nearby cockpit controls"), variable=self.cockpit_snap,
+                        style="Card.TCheckbutton").pack(anchor="w")
+        ttk.Checkbutton(cockpit, text=self.tr("Stereo depth correction"), variable=self.cockpit_depth_correction,
+                        style="Card.TCheckbutton").pack(anchor="w")
+        fields = ttk.Frame(cockpit, style="Card.TFrame")
+        fields.pack(fill="x")
+        self.add_numeric_field(fields, 0, "Snap angle", self.cockpit_snap_degrees, self.tr("Degrees · 0 turns snapping off"))
+        ttk.Button(cockpit, text=self.tr("Manage aircraft maps…"), command=self.open_cockpit_window).pack(anchor="w", pady=(8, 0))
+
+        headset = self.section(page, "Headset calibration")
+        fields = ttk.Frame(headset, style="Card.TFrame")
+        fields.pack(fill="x")
         for row, (label, key, default, low, high, unit) in enumerate(CALIBRATION_FIELDS):
             value = self.headset_calibration[key] = tk.StringVar(value=default)
-            ttk.Label(headset_box, text=label).grid(row=row, column=0, sticky="w", padx=(0, 12), pady=3)
-            ttk.Entry(headset_box, textvariable=value, width=14).grid(row=row, column=1, sticky="ew")
-            ttk.Label(headset_box, text=f"{low:g} to {high:g} {unit}").grid(row=row, column=2, sticky="w", padx=(9, 0))
+            bounds = self.tr("{low:g} to {high:g}", low=low, high=high)
+            self.add_numeric_field(fields, row, label, value, f"{bounds} {self.tr(unit)}")
             value.trace_add("write", self.update_calibration_status)
-        ttk.Label(headset_box, textvariable=self.calibration_status, wraplength=435).grid(
-            row=len(CALIBRATION_FIELDS), column=0, columnspan=3, sticky="w", pady=(6, 0))
+        ttk.Label(headset, textvariable=self.calibration_status, style="Muted.Card.TLabel", wraplength=590).pack(
+            anchor="w", pady=(6, 0))
 
-        buttons = ttk.Frame(controls)
-        buttons.grid(row=1, column=0, sticky="ew", pady=(14, 6))
-        self.save_button = ttk.Button(buttons, text="Save settings", command=self.save_settings)
-        self.save_button.pack(side="left", padx=(0, 8))
-        ttk.Button(buttons, text="Reload", command=self.load_settings).pack(side="left")
-        ttk.Button(buttons, text="Cockpit configurations…", command=self.open_cockpit_window).pack(
-            side="left", padx=(8, 0))
-        ttk.Label(controls, textvariable=self.settings_status, wraplength=435).grid(row=2, column=0, sticky="w")
-        ttk.Label(controls, textvariable=self.config_path_label, wraplength=500).grid(
-            row=3, column=0, sticky="w", pady=(5, 0))
-        ttk.Label(controls, textvariable=self.live_install_status, wraplength=500).grid(row=4, column=0, sticky="w")
+        if self.deployment is not None:
+            install = self.section(page, "Installation options")
+            ttk.Label(install, textvariable=self.deployment_status, style="Muted.Card.TLabel", wraplength=590).pack(
+                anchor="w", pady=(0, 8))
+            buttons = ttk.Frame(install, style="Card.TFrame")
+            buttons.pack(anchor="w")
+            self.profile_button = ttk.Button(buttons, text=self.tr("Choose DCS profile…"), command=self.select_profile)
+            self.profile_button.pack(side="left", padx=(0, 8))
+            ttk.Button(buttons, text=self.tr("Refresh installation"), command=self.refresh_deployment).pack(side="left", padx=(0, 8))
+            self.remove_button = ttk.Button(buttons, text=self.tr("Remove DCS Eyes"), command=lambda: self.deploy("uninstall"))
+            self.remove_button.pack(side="left")
 
-        live = ttk.LabelFrame(frame, text="Live telemetry", padding=12)
-        live.grid(row=2, column=1, sticky="nsew")
-        live.columnconfigure(0, weight=1)
-        live.rowconfigure((5, 7), weight=1)
-        ttk.Label(live, textvariable=self.activity_status, wraplength=295).grid(
-            row=0, column=0, sticky="w", pady=(0, 6))
-        ttk.Label(live, textvariable=self.view_status, wraplength=295).grid(row=1, column=0, sticky="w")
-        ttk.Label(live, textvariable=self.depth_status, wraplength=295).grid(row=2, column=0, sticky="w")
-        ttk.Label(live, textvariable=self.snap_status, wraplength=295, justify="left").grid(
-            row=3, column=0, sticky="w")
-        self.gaze_plot = self.place_plot(live, 4, "Gaze angles", self.gaze_value, gaze=True)
-        self.cursor_plot = self.place_plot(live, 6, "Projected cursor", self.cursor_value)
-        ttk.Label(live, text="○  Target     ●  Cursor position").grid(row=8, column=0, sticky="w", pady=(6, 0))
-        self.root.update_idletasks()
-        settings_width = max(545, form.winfo_reqwidth() + scrollbar.winfo_reqwidth() + 14)
-        frame.columnconfigure(0, minsize=settings_width)
-        self.root.minsize(max(920, settings_width + live.winfo_reqwidth() + 36), 680)
+        reset = self.section(page, "Configuration")
+        ttk.Label(reset, text=self.tr("Clear saved bindings, calibration, tuning, and custom aircraft maps."),
+                  style="Muted.Card.TLabel", wraplength=590).pack(anchor="w", pady=(0, 8))
+        self.reset_button = ttk.Button(reset, text=self.tr("Reset config…"), command=self.reset_config)
+        self.reset_button.pack(anchor="w")
 
-    @staticmethod
-    def place_plot(parent, row, title, readout, gaze=False):
-        heading = ttk.Frame(parent)
-        heading.grid(row=row, column=0, sticky="ew", pady=(6, 4))
-        ttk.Label(heading, text=title).pack(side="left")
-        ttk.Label(heading, textvariable=readout).pack(side="right")
-        plot = Plot(parent, gaze=gaze)
-        plot.grid(row=row + 1, column=0, sticky="nsew")
+    def add_numeric_field(self, parent, row, label, value, hint):
+        ttk.Label(parent, text=self.tr(label), style="Card.TLabel").grid(row=row, column=0, sticky="w", padx=(0, 18), pady=3)
+        ttk.Entry(parent, textvariable=value, width=15).grid(row=row, column=1, sticky="ew")
+        ttk.Label(parent, text=hint, style="Caption.Card.TLabel").grid(row=row, column=2, sticky="w", padx=(10, 0))
+
+    def build_diagnostics(self, page):
+        overlays = self.section(page, "Headset overlays")
+        options = ttk.Frame(overlays, style="Card.TFrame")
+        options.pack(fill="x")
+        ttk.Checkbutton(options, text=self.tr("Show depth in VR"), variable=self.show_depth_in_vr,
+                        style="Card.TCheckbutton").pack(side="left", padx=(0, 20))
+        ttk.Checkbutton(options, text=self.tr("Show snapping points in VR"), variable=self.show_cockpit_snap,
+                        style="Card.TCheckbutton").pack(side="left")
+
+        charts = ttk.Frame(page)
+        charts.pack(fill="x", pady=(0, 12))
+        charts.columnconfigure((0, 1), weight=1, uniform="charts")
+        self.gaze_plot = self.place_plot(charts, 0, "Eye direction", self.gaze_value, gaze=True)
+        self.cursor_plot = self.place_plot(charts, 1, "Mouse position", self.cursor_value)
+
+        status = self.section(page, "Live status")
+        details = ttk.Frame(status, style="Card.TFrame")
+        details.pack(fill="x")
+        details.columnconfigure((0, 1), weight=1, uniform="status")
+        for column, variables in enumerate(((self.activity_status, self.view_status), (self.depth_status, self.snap_status))):
+            for row, value in enumerate(variables):
+                ttk.Label(details, textvariable=value, style="Muted.Card.TLabel", wraplength=280, justify="left").grid(
+                    row=row, column=column, sticky="nw", padx=(0, 10), pady=(0, 4))
+
+        files = self.section(page, "Settings and logs")
+        ttk.Label(files, text=self.tr("Settings file"), style="Card.TLabel").pack(anchor="w")
+        ttk.Label(files, textvariable=self.config_path_label, style="Muted.Card.TLabel", wraplength=590).pack(
+            anchor="w", pady=(3, 0))
+        ttk.Label(files, textvariable=self.live_install_status, style="Muted.Card.TLabel", wraplength=590).pack(
+            anchor="w", pady=(3, 0))
+        ttk.Button(files, text=self.tr("Open log"), command=self.open_log).pack(anchor="w", pady=(8, 0))
+
+    def place_plot(self, parent, column, title, readout, gaze=False):
+        border, card = self.card(parent, title)
+        border.grid(row=0, column=column, sticky="nsew", padx=(0, 6) if column == 0 else (6, 0))
+        ttk.Label(card, textvariable=readout, style="Muted.Card.TLabel").pack(anchor="w", pady=(0, 6))
+        plot = Plot(card, gaze=gaze)
+        plot.pack(fill="both", expand=True)
+        if not gaze:
+            ttk.Label(card, text=self.tr("○  Aim point     ●  Cursor"), style="Caption.Card.TLabel").pack(anchor="w", pady=(6, 0))
         return plot
+
+    def open_log(self):
+        path = self.config.with_name("dcs-eyes.log")
+        try:
+            os.startfile(str(path))
+        except OSError as error:
+            messagebox.showerror(self.tr("Open DCS Eyes log"), self.tr("Could not open {path}. {error}", path=path, error=error),
+                                 parent=self.root)
 
     def display_device(self, key):
         for device in self.devices:
             if key.casefold() in (device.guid.casefold(), device.index):
                 return device.label
-        return "None" if not key or key.casefold() == "none" else key
+        return self.tr("None") if not key or key.casefold() == "none" else key
 
     def selected_device(self, controls):
         choice = controls.device.get().strip()
         if choice == controls.device_label:
             return controls.device_key
+        if choice == self.tr("None"):
+            return "none"
         return next((device.guid for device in self.devices if device.label == choice), choice)
 
     def select_device(self, controls, key, label=None):
         controls.device_key = key
         controls.device_label = label if label is not None else self.display_device(key)
         controls.device.set(controls.device_label)
+
+    def binding_values(self, action):
+        controls = self.bindings[action]
+        return controls.key.get(), (self.selected_device(controls), controls.button.get())
+
+    def has_binding(self, keyboard, joystick):
+        for validate, args in ((validate_keyboard, (keyboard,)), (validate_joystick, joystick)):
+            try:
+                if validate(*args) != "none":
+                    return True
+            except ValueError:
+                pass
+        return False
+
+    def update_setup(self):
+        assigned = all(action in self.bindings and self.has_binding(*self.binding_values(action))
+                       for _, action in SETUP_ACTIONS)
+        saved = assigned and self.baseline is not None and all(
+            self.binding_values(action) == (self.baseline["Bindings", f"{action}Key"],
+                                            self.baseline["Bindings", f"{action}Joystick"])
+            for _, action in SETUP_ACTIONS)
+        if not self.setup_install_ready:
+            step, heading, hint = "install", "Install DCS Eyes", "Close DCS and use the installation panel below."
+        elif not self.dcs_connected and not self.calibration_valid:
+            step, heading, hint = "connect", "Start DCS in VR", "Wait for DCS Eyes to connect before continuing."
+        elif not saved:
+            step, heading = "bindings", "Set your four controls"
+            hint = ("Select Save changes to apply all four bindings." if assigned else
+                    "Set gaze control, left click, right click, and VR menu recentering.")
+        elif not self.calibration_valid:
+            step, heading, hint = "calibration", "Calibrate in VR", "Follow the steps in the VR calibration panel."
+        else:
+            step, heading, hint = None, "Setup complete", "DCS Eyes is ready to use in VR."
+        if self.calibration_progress is not None:
+            calibration = self.tr("Calibrating · Point {point} of 9", point=self.calibration_progress)
+        else:
+            calibration = self.tr("Calibrated" if self.calibration_valid else "Not calibrated")
+        self.calibration_summary.set(calibration)
+        self.setup_heading.set(self.tr(heading))
+        self.setup_hint.set(self.tr(hint))
+        self.setup_jump.state(["disabled"] if step is None else ["!disabled"])
+        if step != self.setup_step:
+            self.setup_step = step
+            for name, panel in self.setup_panels.items():
+                panel.configure(background=EMBER if name == step else LINE)
+
+    def show_setup_step(self):
+        panel = self.setup_panels.get(self.setup_step)
+        if panel is not None:
+            self.root.update_idletasks()
+            self.page_canvases["Setup"].yview_moveto(panel.winfo_y() / panel.master.winfo_height())
+
+    def update_binding(self, action):
+        controls = self.bindings[action]
+        self.update_button(action)
+        missing = controls.required and not self.has_binding(*self.binding_values(action))
+        controls.row.configure(background=EMBER_BACKGROUND if missing else SURFACE,
+                               highlightbackground=EMBER if missing else SURFACE)
+        controls.label.configure(style="Required.Card.TLabel" if missing else "Card.TLabel")
+        self.update_setup()
+
+    def clear_binding(self, action):
+        if self.recording_request is not None and self.recording_request.action == action:
+            self.cancel_recording()
+        controls = self.bindings[action]
+        controls.key.set("")
+        self.select_device(controls, "none")
+        controls.button.set("1")
+        self.settings_status.set(self.tr("Select Save changes to clear this binding."))
+
+    def record_keyboard(self, action):
+        if self.keyboard_dialog is not None:
+            return
+        self.cancel_recording()
+        label = self.tr(next(label for label, name in ACTIONS if name == action))
+        dialog = self.keyboard_dialog = tk.Toplevel(self.root)
+        dialog.title(self.tr("Record keyboard shortcut"))
+        dialog.transient(self.root)
+        dialog.resizable(False, False)
+        content = ttk.Frame(dialog, style="Card.TFrame", padding=18)
+        content.pack(fill="both", expand=True)
+        ttk.Label(content, text=self.tr("Press a shortcut for {action}.", action=label),
+                  style="Setup.Card.TLabel", wraplength=360).pack(anchor="w")
+        ttk.Label(content, text=self.tr("If Windows intercepts a shortcut, type it into the field instead."),
+                  style="Muted.Card.TLabel", wraplength=360).pack(anchor="w", pady=(6, 14))
+        ttk.Button(content, text=self.tr("Cancel"), command=self.cancel_keyboard_recording).pack(anchor="e")
+        candidate = None
+
+        def finish(shortcut):
+            self.bindings[action].key.set(shortcut)
+            self.settings_status.set(self.tr("Select Save changes to use the recorded shortcut."))
+            self.cancel_keyboard_recording()
+
+        def press(event):
+            nonlocal candidate
+            code = event.keycode
+            modifiers = held_shortcut_modifiers()
+            if code in MODIFIER_CODES or event.keysym in MODIFIER_KEYSYMS:
+                candidate = (event.keysym, MODIFIER_KEYSYMS.get(event.keysym, shortcut_key(code))) if len(modifiers) <= 1 else None
+            elif 0 < code <= 0xFE:
+                finish("+".join((*modifiers, shortcut_key(code))))
+            return "break"
+
+        def release(event):
+            if candidate and event.keysym == candidate[0]:
+                finish(candidate[1])
+            return "break"
+
+        dialog.bind("<KeyPress>", press)
+        dialog.bind("<KeyRelease>", release)
+        dialog.protocol("WM_DELETE_WINDOW", self.cancel_keyboard_recording)
+        dialog.update_idletasks()
+        dialog.grab_set()
+        dialog.focus_set()
+
+    def cancel_keyboard_recording(self):
+        if self.keyboard_dialog is not None:
+            dialog, self.keyboard_dialog = self.keyboard_dialog, None
+            dialog.destroy()
 
     def update_button(self, name):
         controls = self.bindings[name]
@@ -1027,7 +1459,7 @@ class SettingsWindow:
         previous = {action: self.selected_device(row) for action, row in self.bindings.items()}
         self.devices = devices
         for action, controls in self.bindings.items():
-            controls.menu.configure(values=["None", *(device.label for device in devices)])
+            controls.menu.configure(values=[self.tr("None"), *(device.label for device in devices)])
             self.select_device(controls, previous[action])
             self.update_button(action)
 
@@ -1039,7 +1471,7 @@ class SettingsWindow:
         for name, controls in self.bindings.items():
             current = self.recording_request is not None and self.recording_request.action == name
             enabled = self.recording_available and (current or self.recording_request is None)
-            controls.record.configure(text="Cancel" if current else "Record…",
+            controls.record.configure(text=self.tr("Cancel" if current else "Record stick"),
                                       state="normal" if enabled else "disabled")
 
     def record_button(self, action):
@@ -1055,12 +1487,12 @@ class SettingsWindow:
             self.set_recording_available(False)
             return
         self.recording_request = RecordingRequest(self.recording_id, action, time.monotonic() + RECORD_GRACE_SECONDS)
-        self.recording_status.set("Starting joystick recording…")
+        self.recording_status.set(self.tr("Starting joystick recording…"))
         self.update_record_buttons()
 
     def finish_recording(self, message):
         self.recording_request = None
-        self.recording_status.set(message)
+        self.recording_status.set(self.tr(message))
         self.update_record_buttons()
 
     def cancel_recording(self, message="Joystick recording cancelled."):
@@ -1075,24 +1507,26 @@ class SettingsWindow:
         if self.recording_request is not None and not available:
             self.finish_recording("DCS disconnected. Joystick recording stopped.")
         elif available:
-            self.recording_status.set("Choose Record and press a joystick button.")
+            self.recording_status.set(self.tr("Choose Record stick and press a joystick button."))
         else:
-            self.recording_status.set("Start DCS in OpenXR to record joystick buttons.")
+            self.recording_status.set(self.tr("Start DCS in VR to record a joystick button."))
         self.update_record_buttons()
 
     def handle_recording(self, result):
         request = self.recording_request
         if request is None or result is None or result.id != request.id:
             return
-        label = next(label for label, action, _ in ACTIONS if action == request.action)
+        label = next(label for label, action in ACTIONS if action == request.action)
+        action = self.tr(label) if self.language == "zh-CN" else label.lower()
         if result.status == "listening":
-            self.recording_status.set(f"Press a joystick button for {label.lower()}.")
+            self.recording_status.set(self.tr("Press a joystick button for {action}.", action=action))
         elif result.status == "captured":
             controls = self.bindings[request.action]
             self.select_device(controls, result.device.guid, result.device.label)
             controls.button.set(str(result.button))
-            self.settings_status.set("Save settings to apply the recorded binding.")
-            self.finish_recording(f"Recorded {result.device.name} button {result.button} for {label.lower()}.")
+            self.settings_status.set(self.tr("Select Save changes to use the recorded button."))
+            self.finish_recording(self.tr("Recorded {device} button {button} for {action}.",
+                                          device=result.device.name, button=result.button, action=action))
         else:
             messages = {"cancelled": "Joystick recording cancelled.",
                         "unavailable": "Joystick recording is unavailable. Check your controller and DCS session.",
@@ -1107,59 +1541,83 @@ class SettingsWindow:
                 if value != self.calibration_baseline.get(key)}
 
     def update_calibration_status(self, *_args):
-        message = "Unsaved changes. Use Save settings to apply." if self.calibration_edits() else self.saved_calibration_status
+        message = (self.tr("Unsaved calibration changes. Select Save changes to apply.")
+                   if self.calibration_edits() else self.saved_calibration_status)
         self.calibration_status.set(message)
 
-    def load_calibration_values(self, values, status):
+    def load_calibration_values(self, values, valid, status):
         self.calibration_baseline = values
+        self.calibration_valid = valid
         self.saved_calibration_status = status
         for key, value in values.items():
             self.headset_calibration[key].set(value)
         self.update_calibration_status()
+        self.update_setup()
 
     def refresh_headset_calibration(self):
-        if self.calibration_edits():
-            return
         try:
             with settings_mutex():
-                values, _, status = read_headset_calibration(SettingsFile.read(self.config), self.config)
-            self.load_calibration_values(values, status)
+                values, valid, status = read_headset_calibration(SettingsFile.read(self.config), self.config, self.tr)
+            if self.calibration_edits():
+                self.calibration_valid = valid
+                self.update_setup()
+            else:
+                self.load_calibration_values(values, valid, status)
         except (OSError, UnicodeError) as error:
-            self.calibration_status.set(f"Could not refresh the saved calibration. {error} Use Reload to try again.")
+            self.calibration_status.set(self.tr(
+                "Could not refresh the saved calibration. {error} Select Reload settings to retry.", error=error))
 
     def open_cockpit_window(self):
         if self.cockpit_window and self.cockpit_window.root.winfo_exists():
             self.cockpit_window.root.lift()
         else:
-            self.cockpit_window = CockpitWindow(self.root, self.config.parent)
+            self.cockpit_window = CockpitWindow(self.root, self.config.parent, self.tr)
 
     def refresh_deployment(self):
         if self.deployment is None or self.deployment_pending:
             return
+        tr = self.tr
         try:
             active = registered_layers()
             installed = Layer.read(self.deployment.manifest)
             bundled = self.deployment.bundled
             canonical_registered = any(layer.manifest == self.deployment.manifest for layer in active)
+            self.setup_install_ready = bool(active)
+            summary = "DCS Eyes is not installed"
+            hint = "Close DCS, then install the plug-in for VR."
             if canonical_registered:
-                status = f"Installed {installed.label} · {hook_status(self.deployment.directory)}"
+                hook = hook_status(self.deployment.directory, tr)
+                status = tr("Installed {version} · {hook}", version=installed.label, hook=hook)
+                summary = tr("Installed · {version}", version=installed.label)
+                hint = ("Start DCS in VR and enable Use Mouse in the DCS VR settings."
+                        if hook != tr("Saved Games hook missing") else "Close DCS and choose Repair to reconnect the game.")
             elif active:
-                status = f"Registered outside the standard folder · {active[0].label}"
+                status = tr("Registered outside the standard folder · {version}", version=active[0].label)
+                summary = tr("Installed in a custom folder · {version}", version=active[0].label)
+                hint = "Start DCS in VR. Diagnostics shows which settings file is in use."
             elif installed:
-                status = f"Files for {installed.label} present · OpenXR registration or DLL missing"
+                status = tr("Files for {version} present · OpenXR registration or DLL missing", version=installed.label)
+                summary = "Installation needs repair"
+                hint = "Close DCS, then choose Repair."
             else:
-                status = "OpenXR layer is not installed"
+                status = tr("OpenXR layer is not installed")
             if len(active) > 1:
-                status += f" · {len(active)} active manifests"
+                status += " · " + tr("{count} active manifests", count=len(active))
             if bundled:
-                status += f" · Bundled {bundled.label}"
+                status += " · " + tr("Bundled {version}", version=bundled.label)
             if self.deployment_profile:
-                status += f"\nAdditional profile {self.deployment_profile}"
+                status += "\n" + tr("Additional profile {path}", path=self.deployment_profile)
             self.deployment_status.set(status)
             newer = bundled and installed and installed.implementation > bundled.implementation
             action = "Install" if not installed else (
                 "Update" if bundled and bundled.implementation > installed.implementation else "Repair")
-            self.install_button.configure(text=action, state="normal" if bundled and not newer else "disabled")
+            if not bundled:
+                hint = "Open the standalone DCS Eyes installer to manage installation."
+            elif action == "Update":
+                hint = tr("Version {version} is ready. Close DCS before updating.", version=bundled.label)
+            self.setup_install_status.set(tr(summary))
+            self.setup_install_hint.set(tr(hint))
+            self.install_button.configure(text=tr(f"{action} DCS Eyes"), state="normal" if bundled and not newer else "disabled")
             self.remove_button.configure(state="normal" if bundled and installed else "disabled")
             self.profile_button.configure(state="normal" if bundled else "disabled")
             path = self.deployment.config_path(active)
@@ -1167,12 +1625,16 @@ class SettingsWindow:
                 if self.baseline is None or (self.form_values() == self.baseline and not self.calibration_edits()):
                     self.set_config_path(path)
         except (OSError, UnicodeError, ValueError) as error:
-            self.deployment_status.set(f"Could not inspect the installation. {error}")
+            self.setup_install_ready = False
+            self.deployment_status.set(tr("Could not inspect the installation. {error}", error=error))
+            self.setup_install_status.set(tr("Installation status unavailable"))
+            self.setup_install_hint.set(tr("Open Advanced and refresh the installation to try again."))
             self.install_button.configure(state="disabled")
             self.remove_button.configure(state="disabled")
+        self.update_setup()
 
     def select_profile(self):
-        selected = filedialog.askdirectory(parent=self.root, title="Select a DCS Saved Games profile")
+        selected = filedialog.askdirectory(parent=self.root, title=self.tr("Select a DCS Saved Games profile"))
         if selected:
             self.deployment_profile = Path(selected)
             self.refresh_deployment()
@@ -1181,15 +1643,19 @@ class SettingsWindow:
         if self.deployment_pending:
             return
         if action == "uninstall" and not messagebox.askyesno(
-                "Remove DCS Eyes", "Remove the OpenXR layer and Saved Games hook? Settings and logs will be kept.",
+                self.tr("Remove DCS Eyes"),
+                self.tr("Remove the OpenXR layer and Saved Games hook? Settings and logs will be kept."),
                 parent=self.root):
             return
         self.deployment_pending = True
         self.install_button.configure(state="disabled")
         self.remove_button.configure(state="disabled")
         self.profile_button.configure(state="disabled")
-        self.save_button.state(["disabled"])
-        self.deployment_status.set("Installing DCS Eyes…" if action == "install" else "Removing DCS Eyes…")
+        self.update_edit_buttons()
+        message = self.tr("Installing DCS Eyes…" if action == "install" else "Removing DCS Eyes…")
+        self.deployment_status.set(message)
+        self.setup_install_status.set(message)
+        self.setup_install_hint.set("")
         profile = self.deployment_profile if action == "install" else None
 
         def work():
@@ -1209,10 +1675,9 @@ class SettingsWindow:
             return
         self.deployment_pending = False
         self.refresh_deployment()
-        self.save_button.state(["!disabled"] if self.baseline is not None and not self.active_config_mismatch
-                               else ["disabled"])
+        self.update_edit_buttons()
         if error:
-            messagebox.showerror("DCS Eyes installation", error, parent=self.root)
+            messagebox.showerror(self.tr("DCS Eyes installation"), self.tr(error), parent=self.root)
         elif self.baseline is not None and self.form_values() == self.baseline and not self.calibration_edits():
             self.load_settings()
 
@@ -1225,6 +1690,7 @@ class SettingsWindow:
     def follow_running_layer(self, sample):
         reported = sample.config_path if sample else None
         if reported != self.reported_config_path:
+            previous_mismatch = self.active_config_mismatch
             self.reported_config_path = reported
             self.active_config_mismatch = False
             if reported:
@@ -1240,34 +1706,75 @@ class SettingsWindow:
                             self.active_config_mismatch = True
                 except (OSError, ValueError):
                     self.active_config_mismatch = True
-            self.save_button.state(["!disabled"] if self.baseline is not None and not self.active_config_mismatch
-                                   and not self.deployment_pending else ["disabled"])
-        version = f"Running {sample.plugin_version}" if sample and sample.plugin_version else ""
+            self.update_edit_buttons()
+            if self.active_config_mismatch:
+                self.settings_status.set(self.tr("DCS is using a different settings file. See Diagnostics."))
+            elif previous_mismatch:
+                self.settings_status.set(self.tr("Settings are ready to edit."))
+        version = self.tr("Running {version}", version=sample.plugin_version) if sample and sample.plugin_version else ""
         if self.active_config_mismatch:
-            version += f" · DCS uses {reported}. Settings editing is disabled for this session."
+            mismatch = self.tr("DCS uses {path}. Settings editing is disabled for this session.", path=reported)
+            version = f"{version} · {mismatch}" if version else mismatch
         self.live_install_status.set(version)
+
+    def update_edit_buttons(self):
+        blocked = self.deployment_pending or self.active_config_mismatch
+        self.save_button.state(["disabled"] if blocked or self.baseline is None else ["!disabled"])
+        self.reset_button.state(["disabled"] if blocked else ["!disabled"])
+
+    def reset_config(self):
+        if self.deployment_pending or self.active_config_mismatch:
+            return
+        do_reset = messagebox.askyesno(
+            self.tr("Reset config"),
+            self.tr("Delete all saved bindings, tuning, calibration, and custom aircraft maps? "
+                    "An installed DCS Eyes will start again with its built-in settings."),
+            parent=self.root)
+        if not do_reset or self.deployment_pending or self.active_config_mismatch:
+            return
+        self.cancel_recording()
+        self.cancel_keyboard_recording()
+        try:
+            installed = any(layer.config == self.config for layer in registered_layers())
+            if not installed and self.deployment is not None:
+                layer = Layer.read(self.deployment.manifest)
+                installed = bool(layer and layer.config == self.config and layer.dll.is_file())
+            reset_configuration(self.config, installed)
+        except OSError as error:
+            messagebox.showerror(self.tr("Reset config"), self.tr("Could not reset settings. {error}", error=error),
+                                 parent=self.root)
+            return
+        if self.load_settings():
+            self.show_page("Setup")
+            self.page_canvases["Setup"].yview_moveto(0)
+            self.settings_status.set(self.tr("Settings reset to defaults." if installed else "Saved settings cleared."))
 
     def load_settings(self):
         self.cancel_recording()
+        self.cancel_keyboard_recording()
         try:
             with settings_mutex():
                 document = SettingsFile.read(self.config)
                 values = {pair: document.get(*pair, default) for pair, default in DEFAULTS.items()}
-                calibration, _, calibration_status = read_headset_calibration(document, self.config)
+                calibration, valid, calibration_status = read_headset_calibration(document, self.config, self.tr)
         except (OSError, UnicodeError) as error:
-            self.settings_status.set(f"Could not read settings. {error}")
+            self.settings_status.set(self.tr("Could not read settings. {error}", error=error))
             self.baseline = None
-            self.save_button.state(["disabled"])
+            self.calibration_valid = False
+            self.update_edit_buttons()
+            self.update_setup()
             if not self.preview_is_live:
                 self.show_snap_status(None)
             return False
         for action, controls in self.bindings.items():
-            controls.key.set(values["Bindings", f"{action}Key"])
+            key = values["Bindings", f"{action}Key"]
+            controls.key.set("" if key.casefold() == "none" else key)
             device, separator, button = values["Bindings", f"{action}Joystick"].rpartition(":")
             if not separator:
                 device, button = button.strip() or "none", "1"
             self.select_device(controls, device)
             controls.button.set(button)
+            self.update_binding(action)
         for key, value in self.gaze.items():
             value.set(values["Gaze", key])
         self.cockpit_depth_correction.set(setting_enabled(values[COCKPIT_DEPTH_SETTING]))
@@ -1275,20 +1782,19 @@ class SettingsWindow:
         self.cockpit_snap.set(setting_enabled(values[COCKPIT_SNAP_SETTING]))
         self.cockpit_snap_degrees.set(values[COCKPIT_SNAP_DEGREES_SETTING])
         self.show_cockpit_snap.set(setting_enabled(values[SHOW_COCKPIT_SNAP_SETTING]))
-        self.load_calibration_values(calibration, calibration_status)
         self.baseline = self.form_values()
-        self.save_button.state(["disabled"] if self.deployment_pending or self.active_config_mismatch else ["!disabled"])
+        self.load_calibration_values(calibration, valid, calibration_status)
+        self.update_edit_buttons()
         if not self.preview_is_live:
             self.show_snap_status(None)
-        message = "Settings loaded." if document.exists else "Save settings to create this file."
-        self.settings_status.set(message)
+        message = "Settings loaded." if document.exists else "Select Save changes to create your settings."
+        self.settings_status.set(self.tr(message))
         return True
 
     def form_values(self):
         values = {}
-        for action, controls in self.bindings.items():
-            values["Bindings", f"{action}Key"] = controls.key.get()
-            values["Bindings", f"{action}Joystick"] = (self.selected_device(controls), controls.button.get())
+        for action in self.bindings:
+            values["Bindings", f"{action}Key"], values["Bindings", f"{action}Joystick"] = self.binding_values(action)
         values.update({("Gaze", key): value.get() for key, value in self.gaze.items()})
         values[COCKPIT_DEPTH_SETTING] = self.cockpit_depth_correction.get()
         values[SHOW_COCKPIT_DEPTH_SETTING] = self.show_depth_in_vr.get()
@@ -1298,20 +1804,20 @@ class SettingsWindow:
         return values
 
     def save_settings(self):
-        if self.deployment_pending or self.active_config_mismatch:
+        if self.baseline is None or self.deployment_pending or self.active_config_mismatch:
             return
         if self.recording_request is not None:
-            self.settings_status.set("Finish or cancel joystick recording before saving.")
+            self.settings_status.set(self.tr("Finish or cancel joystick recording before saving."))
             return
         raw = self.form_values()
         calibration_edits = self.calibration_edits()
         values = {}
         try:
-            for action_label, action, _ in ACTIONS:
-                label = f"{action_label} keyboard"
+            for action_label, action in ACTIONS:
+                label = self.tr("{action} keyboard", action=self.tr(action_label))
                 key = "Bindings", f"{action}Key"
                 values[key] = validate_keyboard(raw[key])
-                label = f"{action_label} joystick"
+                label = self.tr("{action} joystick", action=self.tr(action_label))
                 key = "Bindings", f"{action}Joystick"
                 values[key] = validate_joystick(*raw[key])
                 if raw[key] != self.baseline[key] and values[key] != "none":
@@ -1319,16 +1825,16 @@ class SettingsWindow:
                     device = next((item for item in self.devices
                                    if device_key.casefold() in (item.guid.casefold(), item.index)), None)
                     if device is not None and device.buttons and int(button) > device.buttons:
-                        raise ValueError(f"{device.name} reports {device.buttons} buttons.")
+                        raise ValueError(self.tr("{device} reports {count} buttons.", device=device.name, count=device.buttons))
             for label, field, _, low, high in GAZE_FIELDS:
                 key = "Gaze", field
-                values[key] = validate_gaze(raw[key], low, high)
+                values[key] = validate_gaze(raw[key], low, high, self.tr)
             values[COCKPIT_DEPTH_SETTING] = "1" if raw[COCKPIT_DEPTH_SETTING] else "0"
             values[SHOW_COCKPIT_DEPTH_SETTING] = "1" if raw[SHOW_COCKPIT_DEPTH_SETTING] else "0"
             values[COCKPIT_SNAP_SETTING] = "1" if raw[COCKPIT_SNAP_SETTING] else "0"
             values[SHOW_COCKPIT_SNAP_SETTING] = "1" if raw[SHOW_COCKPIT_SNAP_SETTING] else "0"
             label = "Snap angle"
-            values[COCKPIT_SNAP_DEGREES_SETTING] = validate_gaze(raw[COCKPIT_SNAP_DEGREES_SETTING], 0.0, 10.0)
+            values[COCKPIT_SNAP_DEGREES_SETTING] = validate_gaze(raw[COCKPIT_SNAP_DEGREES_SETTING], 0.0, 10.0, self.tr)
             with settings_mutex():
                 document = SettingsFile.read(self.config)
                 updates = {key: value for key, value in values.items()
@@ -1340,7 +1846,7 @@ class SettingsWindow:
                     calibration.update(calibration_edits)
                     calibration_updates["Version"] = "1"
                     for label, key, _, low, high, _ in CALIBRATION_FIELDS:
-                        calibration_updates[key] = validate_gaze(calibration[key], low, high)
+                        calibration_updates[key] = validate_gaze(calibration[key], low, high, self.tr)
                 for pair, value in updates.items():
                     document.set(*pair, value)
                 if calibration_updates:
@@ -1348,17 +1854,25 @@ class SettingsWindow:
                 if updates or calibration_updates:
                     document.save(self.config)
             if self.load_settings():
-                self.settings_status.set("Settings saved." if updates or calibration_updates else "There are no changes to save.")
+                self.settings_status.set(self.tr("Settings saved." if updates or calibration_updates
+                                                 else "There are no changes to save."))
         except ValueError as error:
-            self.settings_status.set(f"{label}. {error}")
+            self.settings_status.set(self.tr("{label}. {error}", label=self.tr(label), error=self.tr(str(error))))
         except (OSError, UnicodeError) as error:
-            self.settings_status.set(f"Could not save settings. {error}")
+            self.settings_status.set(self.tr("Could not save settings. {error}", error=error))
 
     def update_live(self):
         if self.deployment_pending:
             self.finish_deployment()
         status, samples = self.telemetry.snapshot()
-        self.connection_status.set(status)
+        connected = status == "Connected"
+        setup_changed = self.dcs_connected != connected
+        self.dcs_connected = connected
+        progress = self.calibration_progress
+        connection = self.tr("DCS connected" if connected else "Waiting for DCS")
+        if self.connection_status.get() != connection:
+            self.connection_status.set(connection)
+            self.connection_label.configure(style="Connected.Sidebar.TLabel" if connected else "Status.Sidebar.TLabel")
         if status != "Connected":
             self.set_recording_available(False)
         if samples:
@@ -1382,6 +1896,8 @@ class SettingsWindow:
                     self.refresh_headset_calibration()
                 self.calibration_saved_seen = calibration_saved
             self.show_sample(latest)
+            self.calibration_progress = (latest.calibration.point if latest.calibration is not None
+                                         and latest.calibration.state == "collecting" else None)
         elif self.preview_is_live and (status != "Connected" or time.monotonic() - self.last_sample > 1.5):
             self.last_sample = 0.0
             self.preview_is_live = False
@@ -1393,25 +1909,30 @@ class SettingsWindow:
             self.cursor_plot.add(None)
             self.follow_running_layer(None)
             self.show_sample(None)
+            self.calibration_progress = None
+        if setup_changed or progress != self.calibration_progress:
+            self.update_setup()
         if self.recording_request is not None and time.monotonic() >= self.recording_request.deadline:
             self.cancel_recording("No joystick button was captured. Choose Record to try again.")
         self.live_job = self.root.after(33, self.update_live)
 
     def show_sample(self, sample):
-        self.gaze_plot.redraw()
-        self.cursor_plot.redraw()
+        tr = self.tr
+        if self.active_page == "Diagnostics":
+            self.gaze_plot.redraw()
+            self.cursor_plot.redraw()
         self.show_snap_status(sample)
         if sample is None:
-            self.activity_status.set("Live data is unavailable")
+            self.activity_status.set(tr("Live data is unavailable"))
             self.view_status.set("")
             self.depth_status.set("")
-            self.gaze_value.set("Yaw —   Pitch —")
+            self.gaze_value.set(tr("Yaw —   Pitch —"))
             self.cursor_value.set("X —   Y —")
             return
         labels = {"waiting": "Waiting for OpenXR", "unsupported": "Eye tracking is unavailable",
                   "inactive": "Waiting for active OpenXR frames", "no_gaze": "No valid gaze sample",
                   "tracking": "Tracking gaze"}
-        message = labels.get(sample.status, "Waiting for gaze")
+        message = tr(labels.get(sample.status, "Waiting for gaze"))
         if not sample.enabled:
             mode = "Preview only. Gaze control is disabled."
         elif not sample.xr_focused or not sample.foreground:
@@ -1422,50 +1943,52 @@ class SettingsWindow:
             mode = "Cursor control enabled."
         if sample.calibration is not None:
             if sample.calibration.state == "collecting":
-                message = "Headset calibration"
+                message = tr("Headset calibration")
                 if sample.calibration.point is not None:
-                    message += f" · Point {sample.calibration.point} of 9"
+                    message += " · " + tr("Point {point} of 9", point=sample.calibration.point)
                 mode = "Gaze mouse paused."
             else:
                 results = {"saved": "Headset calibration saved", "failed": "Headset calibration failed",
                            "cancelled": "Headset calibration cancelled", "unavailable": "Headset calibration unavailable"}
-                message = results.get(sample.calibration.state, message)
-        self.activity_status.set(f"{message}\n{mode}")
+                message = tr(results.get(sample.calibration.state, message))
+        self.activity_status.set(f"{message}\n{tr(mode)}")
         view_labels = {"menu": "Menu mapping · Yaw and pitch in OpenXR tracking space",
                        "cockpit": "Cockpit mapping · Yaw and pitch in the headset view"}
         menu_labels = {"surface": "Menu surface mapping", "projection": "Menu projection mapping",
                        "legacy": "Menu angular fallback", "loadout": "Loadout · Menu angular mapping"}
         view_message = view_labels.get(sample.view, "Gaze reference unavailable")
-        self.view_status.set(menu_labels.get(sample.menu_mapping, view_message))
+        self.view_status.set(tr(menu_labels.get(sample.menu_mapping, view_message)))
         depth_labels = {"off": "Stereo depth is off.",
                         "menu": "Stereo depth is unavailable in this view.",
                         "waiting": "Waiting for stereo depth. Using standard gaze mapping.",
                         "unavailable": "Stereo depth unavailable. Using standard gaze mapping."}
-        depth_message = depth_labels.get(sample.depth_state, "")
+        depth_message = tr(depth_labels.get(sample.depth_state, ""))
         surface = sample.menu_mapping == "surface"
-        source = "Menu surface depth" if surface else "Stereo depth estimate"
+        source = tr("Menu surface depth" if surface else "Stereo depth estimate")
         if sample.depth_metres is not None:
             depth_message = f"{source} · {sample.depth_metres:.2f} m"
         elif sample.depth_state == "active":
-            depth_message = f"{source} available."
+            depth_message = tr("{source} available.", source=source)
         elif surface and sample.depth_state == "waiting":
-            depth_message = "Waiting for gaze on the menu surface."
+            depth_message = tr("Waiting for gaze on the menu surface.")
         self.depth_status.set(depth_message)
-        self.gaze_value.set("Yaw {:.1f}°   Pitch {:.1f}°".format(*sample.gaze) if sample.gaze else "Yaw —   Pitch —")
+        self.gaze_value.set(tr("Yaw {yaw:.1f}°   Pitch {pitch:.1f}°", yaw=sample.gaze[0], pitch=sample.gaze[1])
+                            if sample.gaze else tr("Yaw —   Pitch —"))
         self.cursor_value.set("X {:.1%}   Y {:.1%}".format(*sample.cursor) if sample.cursor else "X —   Y —")
 
     def show_snap_status(self, sample):
-        prefix = "Cockpit snap · "
+        tr = self.tr
+        prefix = tr("Cockpit snap") + " · "
         if sample is None or sample.snap_state is None:
             settings = self.baseline or {}
             if not (settings.get(COCKPIT_SNAP_SETTING) or settings.get(SHOW_COCKPIT_SNAP_SETTING)):
                 self.snap_status.set("")
             elif sample is None:
-                self.snap_status.set(prefix + "Waiting for live data.")
+                self.snap_status.set(prefix + tr("Waiting for live data."))
             elif sample.view == "menu":
-                self.snap_status.set(prefix + "Enter the cockpit to see status.")
+                self.snap_status.set(prefix + tr("Enter the cockpit to see status."))
             else:
-                self.snap_status.set(prefix + "No status received from DCS Eyes.")
+                self.snap_status.set(prefix + tr("No status received from DCS Eyes."))
             return
         snap_labels = {"waiting": "Waiting for the DCS cockpit camera.",
                        "unsupported": "Cockpit positions are unavailable for this aircraft.",
@@ -1474,21 +1997,22 @@ class SettingsWindow:
                        "ready": "No cockpit control within the snap angle.",
                        "debug": "Cockpit points shown. Cursor snapping is off.",
                        "active": "Snapped to a cockpit control."}
-        snap_message = snap_labels.get(sample.snap_state, "")
+        snap_message = tr(snap_labels.get(sample.snap_state, ""))
         if sample.snap_issue:
-            snap_message = sample.snap_issue
+            snap_message = tr(sample.snap_issue)
         elif sample.snap_control:
-            snap_message = f"Snapped to {sample.snap_control}"
+            snap_message = tr("Snapped to {control}", control=sample.snap_control)
         if sample.snap_candidates is not None:
             if sample.snap_state == "debug":
-                snap_message = "Cursor snapping is off."
-            unit = "point" if sample.snap_candidates == 1 else "points"
-            snap_message += f"\n{sample.snap_candidates} candidate {unit}"
+                snap_message = tr("Cursor snapping is off.")
+            points = "{count} candidate point" if sample.snap_candidates == 1 else "{count} candidate points"
+            snap_message += "\n" + tr(points, count=sample.snap_candidates)
         self.snap_status.set(prefix + snap_message)
 
     def close(self):
         if self.deployment_pending:
             return
+        self.cancel_keyboard_recording()
         self.root.after_cancel(self.live_job)
         self.telemetry.close()
         self.root.destroy()
@@ -1497,6 +2021,7 @@ class SettingsWindow:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, help="edit a specific INI for development")
+    parser.add_argument("--language", choices=LANGUAGES, help="override the Windows display language")
     parser.add_argument("--scan-cockpits", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--catalog-directory", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("--dcs", type=Path, help=argparse.SUPPRESS)
@@ -1511,7 +2036,7 @@ def main():
     root = tk.Tk()
     deployment = None if args.config else Deployment()
     config = args.config.expanduser().resolve() if args.config else deployment.config_path(registered_layers())
-    SettingsWindow(root, config, Telemetry(), deployment)
+    SettingsWindow(root, config, Telemetry(), deployment, args.language or system_language())
     root.mainloop()
 
 

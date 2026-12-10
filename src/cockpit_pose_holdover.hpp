@@ -14,6 +14,9 @@ public:
     void reset() noexcept;
     void forget_reference() noexcept;
     void rebase_reference(XrPosef new_origin_in_previous) noexcept;
+    void begin_recenter() noexcept;
+    void release_recenter(Clock::time_point released) noexcept;
+    bool waiting_for_recenter(Clock::time_point time) const noexcept { return time < recenter_ready_at_; }
     // Use tracked poses in the same LOCAL space, observing each fresh DCS sample near its receive time.
     void observe(const CockpitRegistration& registration, const CockpitViewSample& raw,
                  std::optional<XrPosef> head_at_receive, Clock::time_point received) noexcept;
@@ -93,6 +96,7 @@ private:
 
     std::optional<Anchor> anchor_;
     std::optional<SeatReference> reference_;
+    Clock::time_point recenter_ready_at_{};
     std::shared_ptr<const CockpitModel> model_;
     int seat_{-1};
     std::optional<Replacement> replacement_;

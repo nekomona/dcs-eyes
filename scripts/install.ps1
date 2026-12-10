@@ -21,7 +21,7 @@ $configName = 'dcs-eyes.ini'
 $guiName = 'dcs_eyes_gui.py'
 $guiFiles = @()
 if (-not $LayerOnly) {
-    $guiFiles = @($guiName, 'deployment.py', 'cockpit_config.py')
+    $guiFiles = @($guiName, 'deployment.py', 'cockpit_config.py', 'localization.py', 'dcs-eyes.ico')
 }
 $manifestPath = Join-Path $installDirectory $manifestName
 $inventory = Join-Path $installDirectory $dcsEyesProfilesName

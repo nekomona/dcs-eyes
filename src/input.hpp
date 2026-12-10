@@ -69,6 +69,7 @@ public:
     bool focused() const noexcept;
     bool head_mouse_active() const noexcept;
     bool menu_override_active() const noexcept;
+    bool menu_recenter_held() const noexcept;
     bool take_calibration_request() noexcept;
     bool take_menu_recenter_request() noexcept;
     void reload(const IniDocument& config);

@@ -14,9 +14,9 @@ struct GazeSettings {
     float offset_y{};
     float scale_x{1.2f};
     float scale_y{1.3f};
-    bool cockpit_depth_correction{};
+    bool cockpit_depth_correction{true};
     bool show_cockpit_depth_in_vr{};
-    bool cockpit_snap{};
+    bool cockpit_snap{true};
     float cockpit_snap_degrees{1.5f};
     bool show_cockpit_snap_in_vr{};
     float cockpit_snap_gain_x{1.5f};

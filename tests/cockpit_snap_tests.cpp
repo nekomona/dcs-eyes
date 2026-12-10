@@ -561,6 +561,72 @@ bool jf17_ground_registration_with_low_speed_noise() {
     return parked.pose && actual && holdover.stationary() && std::abs(actual->eye[0] - parked.pose->eye[0]) < 0.001;
 }
 
+bool jf17_recenter_reacquires_the_parked_cockpit() {
+    using namespace std::chrono_literals;
+    auto sample = level_hornet();
+    sample.aircraft = "JF-17";
+    sample.aircraft_position = {};
+    sample.camera_position = {4.68, 0.79, 0.0};
+    const auto original = register_cockpit_camera(sample);
+    const XrPosef head{{0, 0, 0, 1}, {0.10f, 0.03f, -0.08f}};
+    const auto start = CockpitPoseHoldover::Clock::time_point{1s};
+    CockpitPoseHoldover holdover;
+    holdover.observe(original, sample, head, start - 200ms);
+    holdover.observe(original, sample, head, start);
+    if (!holdover.locate(head, start)) {
+        return false;
+    }
+
+    const auto released = start + 1s;
+    holdover.begin_recenter();
+    holdover.reset(); // Suspending the DCS hook must not clear the recenter wait.
+    for (auto time = start + 20ms; time < released; time += 20ms) {
+        holdover.observe(original, sample, head, time);
+        if (!holdover.waiting_for_recenter(time) || holdover.locate(head, time)) {
+            return false;
+        }
+    }
+    holdover.release_recenter(released);
+    holdover.release_recenter(released + 20ms); // Repeated unheld input must not move the deadline.
+    for (auto time = released; time < released + 250ms; time += 20ms) {
+        holdover.observe(original, sample, head, time);
+        if (!holdover.waiting_for_recenter(time) || holdover.locate(head, time)) {
+            return false;
+        }
+    }
+
+    // DCS moved the virtual eye without moving the physical headset.
+    sample.camera_position = {4.76, 0.84, -0.09};
+    const auto recentered = register_cockpit_camera(sample);
+    const auto resumed = released + 250ms;
+    if (holdover.waiting_for_recenter(resumed) || !recentered.pose || !recentered.issue.empty()) {
+        return false;
+    }
+    for (auto time = resumed; time <= resumed + 200ms; time += 20ms) {
+        holdover.observe(recentered, sample, head, time);
+    }
+    const auto camera = holdover.locate(head, resumed + 200ms);
+    if (!camera) {
+        return false;
+    }
+    const std::optional points{project_cockpit_points(sample, *camera)};
+    const std::optional expected_points{project_cockpit_points(sample, *recentered.pose)};
+    const auto* expected = find_point(expected_points, "PNT_807");
+    if (!expected || !at(find_point(points, "PNT_807"), expected->in_view)) {
+        return false;
+    }
+    auto moved_head = head;
+    moved_head.position.x += 0.04f;
+    const auto moved_camera = holdover.locate(moved_head, resumed + 210ms);
+    if (!moved_camera) {
+        return false;
+    }
+    const std::optional moved_points{project_cockpit_points(sample, *moved_camera)};
+    auto moved_expected = expected->in_view;
+    moved_expected.x -= 0.04f;
+    return at(find_point(moved_points, "PNT_807"), moved_expected);
+}
+
 bool jf17_keeps_the_registration_through_a_stop() {
     using namespace std::chrono_literals;
     auto sample = level_hornet();
@@ -942,6 +1008,10 @@ int main() {
     }
     if (!jf17_ground_registration_with_low_speed_noise()) {
         std::cerr << "JF-17 ground registration with low-speed noise failed\n";
+        return 1;
+    }
+    if (!jf17_recenter_reacquires_the_parked_cockpit()) {
+        std::cerr << "JF-17 parked cockpit snap points did not follow VR recentering\n";
         return 1;
     }
     if (!jf17_keeps_the_registration_through_a_stop()) {

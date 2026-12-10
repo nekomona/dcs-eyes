@@ -261,21 +261,20 @@ std::optional<JoystickBinding> parse_joystick(std::wstring_view value) {
 std::array<Binding, action_count> read_bindings(const IniDocument& config, Log log) {
     struct SettingNames {
         const char* keyboard;
-        const char* default_key;
         const char* joystick;
         std::string_view action;
     };
     constexpr std::array<SettingNames, action_count> names{{
-        {"ToggleKey", "CTRL+ALT+F8", "ToggleJoystick", "toggle"},
-        {"LeftClickKey", "CTRL+ALT+F9", "LeftClickJoystick", "left click"},
-        {"RightClickKey", "CTRL+ALT+F10", "RightClickJoystick", "right click"},
-        {"MenuRecenterKey", "LWIN+C", "MenuRecenterJoystick", "recenter menu"},
-        {"MenuOverrideKey", "CTRL+ALT+F11", "MenuOverrideJoystick", "hold menu mapping"},
+        {"ToggleKey", "ToggleJoystick", "toggle"},
+        {"LeftClickKey", "LeftClickJoystick", "left click"},
+        {"RightClickKey", "RightClickJoystick", "right click"},
+        {"MenuRecenterKey", "MenuRecenterJoystick", "recenter menu"},
+        {"MenuOverrideKey", "MenuOverrideJoystick", "hold menu mapping"},
     }};
     std::array<Binding, action_count> bindings{};
     for (std::size_t i = 0; i < bindings.size(); ++i) {
         const auto& name = names[i];
-        const auto keyboard = parse_keyboard(setting(config, name.keyboard, name.default_key));
+        const auto keyboard = parse_keyboard(setting(config, name.keyboard, "NONE"));
         const auto joystick_setting = setting(config, name.joystick, "NONE");
         auto joystick = parse_joystick(joystick_setting);
         if (!keyboard && log) {
@@ -607,6 +606,7 @@ public:
     bool gaze_latched() const noexcept { return gaze_toggle_.latched(); }
     bool focused() const noexcept { return window_ && GetForegroundWindow() == window_; }
     bool menu_override_active() const noexcept { return focused() && held_[menu_override].active(); }
+    bool menu_recenter_held() const noexcept { return focused() && held_[menu_recenter].active(); }
     bool head_mouse_active() const noexcept {
         return (head_scrolling_ || head_drag_active()) && focused();
     }
@@ -616,6 +616,12 @@ public:
     void reload(const IniDocument& config) {
         bindings_ = read_bindings(config, log_);
         deactivate();
+        if (!bindings_[toggle].keyboard.key && !bindings_[toggle].joystick) {
+            if (gaze_toggle_.latched() && log_) {
+                log_("Gaze cursor disabled");
+            }
+            gaze_toggle_ = {};
+        }
         selected_joysticks_ = {};
     }
 
@@ -1114,6 +1120,10 @@ bool Input::take_menu_recenter_request() noexcept {
 
 bool Input::menu_override_active() const noexcept {
     return state_->menu_override_active();
+}
+
+bool Input::menu_recenter_held() const noexcept {
+    return state_->menu_recenter_held();
 }
 
 void Input::reload(const IniDocument& config) {

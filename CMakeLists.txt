@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.24)
-project(DcsEyes VERSION 1.11.6 LANGUAGES CXX)
-set(DCS_EYES_LAYER_VERSION 33)
+project(DcsEyes VERSION 1.12.1 LANGUAGES CXX)
+set(DCS_EYES_LAYER_VERSION 35)
 
 if(NOT WIN32)
     message(FATAL_ERROR "DCS Eyes requires Windows.")
@@ -97,15 +97,19 @@ install(FILES
     "${CMAKE_CURRENT_BINARY_DIR}/dcs-eyes.json"
     dcs-eyes.ini
     README.md
+    README.zh-CN.md
+    gui/dcs-eyes.ico
     gui/dcs_eyes_gui.py
     gui/deployment.py
     gui/cockpit_config.py
+    gui/localization.py
     scripts/dcs-eyes-view.lua
     scripts/dcs-eyes-install-common.ps1
     scripts/install.ps1
     scripts/uninstall.ps1
     DESTINATION .
 )
+install(FILES docs/USER-GUIDE.en-US.md docs/USER-GUIDE.zh-CN.md DESTINATION docs)
 
 include(CTest)
 if(BUILD_TESTING)

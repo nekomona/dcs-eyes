@@ -2310,8 +2310,10 @@ XRAPI_ATTR XrResult XRAPI_CALL end_frame(XrSession handle, const XrFrameEndInfo*
                     const bool in_cockpit = gaze.view == GazeView::cockpit;
                     const bool depth_debug = session->settings.show_cockpit_depth_in_vr && in_cockpit;
                     const bool snap_debug = session->settings.show_cockpit_snap_in_vr && in_cockpit && !recording;
-                    sampling_cockpit_view = in_cockpit && !recording &&
+                    const bool cockpit_view_needed = in_cockpit && !recording &&
                         (session->cockpit_snap_enabled() || snap_debug);
+                    const bool waiting_for_recenter = cockpit_view_needed && session->snap_holdover.waiting_for_recenter(now);
+                    sampling_cockpit_view = cockpit_view_needed && !waiting_for_recenter;
                     session->request_cockpit_view(sampling_cockpit_view);
                     // Wait for DCS to attach its controls unless a gaze or VR debug feature needs tracking now.
                     const bool reading_gaze = session->gaze_attached || session->tracker_fb != XR_NULL_HANDLE ||
@@ -2321,6 +2323,10 @@ XRAPI_ATTR XrResult XRAPI_CALL end_frame(XrSession handle, const XrFrameEndInfo*
                         sampled_gaze = true;
                     } else if (sampling_cockpit_view) {
                         session->apply_cockpit_snap(*info, gaze, std::nullopt);
+                    }
+                    if (waiting_for_recenter && gaze.view == GazeView::cockpit) {
+                        gaze.snap_state = "waiting";
+                        gaze.snap_issue = "Waiting for the cockpit camera after VR recentering.";
                     }
                     session->snap_projection_frames = gaze.snap_projection
                         ? std::min(session->snap_projection_frames + 1, 3u) : 0;
@@ -2400,16 +2406,20 @@ XRAPI_ATTR XrResult XRAPI_CALL end_frame(XrSession handle, const XrFrameEndInfo*
                                    session->calibrating(now), head_mouse);
             if (session->input->take_menu_recenter_request()) {
                 session->menu_heading.request_recenter();
-                session->snap_holdover.forget_reference();
+                session->snap_holdover.begin_recenter();
                 session->request_cockpit_view(false);
                 if (info && info->type == XR_TYPE_FRAME_END_INFO) {
                     session->observe_menu_heading(info->displayTime);
                 }
-                if (gaze.view == GazeView::menu) {
-                    session->filter.reset();
-                    session->depth_frames.reset();
-                }
+                session->filter.reset();
+                session->depth_frames.reset();
                 log("DCS Eyes menu heading recenter requested.");
+                if (gaze.view == GazeView::cockpit && (session->cockpit_snap_enabled() || session->settings.show_cockpit_snap_in_vr)) {
+                    log("DCS_EYES_SNAP Refreshing the cockpit registration after VR recentering.");
+                }
+            }
+            if (!session->input->menu_recenter_held()) {
+                session->snap_holdover.release_recenter(now);
             }
             if (session->calibration.active() &&
                 (!session->input->focused() || !session->input->gaze_latched())) {

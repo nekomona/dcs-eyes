@@ -15,6 +15,7 @@ constexpr auto max_evidence_age = std::chrono::milliseconds(200);
 constexpr auto initial_estimate_time = std::chrono::milliseconds(60);
 constexpr auto replacement_time = std::chrono::milliseconds(140);
 constexpr auto replacement_gap = std::chrono::milliseconds(250);
+constexpr auto recenter_settling_time = std::chrono::milliseconds(250);
 constexpr double minimum_motion_mps = 0.20;
 constexpr double maximum_motion_mps = 850.0;
 constexpr double slow_taxi_speed_mps = 8.0;
@@ -167,6 +168,18 @@ void CockpitPoseHoldover::reset() noexcept {
 void CockpitPoseHoldover::forget_reference() noexcept {
     reference_.reset();
     reset();
+}
+
+void CockpitPoseHoldover::begin_recenter() noexcept {
+    forget_reference();
+    recenter_ready_at_ = Clock::time_point::max();
+}
+
+void CockpitPoseHoldover::release_recenter(Clock::time_point released) noexcept {
+    if (recenter_ready_at_ == Clock::time_point::max()) {
+        // DCS processes the binding and publishes its new camera pose on separate frames.
+        recenter_ready_at_ = released + recenter_settling_time;
+    }
 }
 
 void CockpitPoseHoldover::rebase_reference(XrPosef new_origin_in_previous) noexcept {
@@ -489,6 +502,9 @@ std::optional<double> CockpitPoseHoldover::estimate_eye_error(double speed, doub
 
 void CockpitPoseHoldover::observe(const CockpitRegistration& registration, const CockpitViewSample& raw,
                                   std::optional<XrPosef> head_at_receive, Clock::time_point received) noexcept {
+    if (waiting_for_recenter(received)) {
+        return;
+    }
     if (!registration.pose || !valid_camera(*registration.pose) || !finite(raw.aircraft_position)) {
         reset();
         return;

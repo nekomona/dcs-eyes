@@ -11,6 +11,8 @@ import sys
 import uuid
 import winreg
 
+from localization import Translator
+
 
 LAYER_NAME = "XR_APILAYER_DCS_EYES_gaze_mouse"
 REGISTRY_PATH = r"SOFTWARE\Khronos\OpenXR\1\ApiLayers\Implicit"
@@ -73,7 +75,7 @@ def registered_layers():
     for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
         try:
             key = winreg.OpenKey(hive, REGISTRY_PATH, access=winreg.KEY_READ | winreg.KEY_WOW64_64KEY)
-        except FileNotFoundError:
+        except (FileNotFoundError, PermissionError):
             continue
         with key:
             for index in range(winreg.QueryInfoKey(key)[1]):
@@ -86,11 +88,11 @@ def registered_layers():
     return tuple(active.values())
 
 
-def hook_status(directory):
+def hook_status(directory, translate=Translator("en-US")):
     try:
         inventory = (directory / HOOK_INVENTORY).read_text(encoding="utf-8-sig")
     except FileNotFoundError:
-        return "Saved Games hook missing"
+        return translate("Saved Games hook missing")
     profiles = [Path(line) for line in inventory.splitlines() if line]
     available = [profile for profile in profiles if profile.is_dir()]
     installed = 0
@@ -101,8 +103,9 @@ def hook_status(directory):
         except FileNotFoundError:
             pass
     if not installed:
-        return "Saved Games hook missing"
-    return f"Saved Games hook installed in {installed} of {len(available)} profiles"
+        return translate("Saved Games hook missing")
+    return translate("Saved Games hook installed in {installed} of {available} profiles",
+                     installed=installed, available=len(available))
 
 
 class Deployment:

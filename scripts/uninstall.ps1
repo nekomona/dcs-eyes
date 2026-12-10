@@ -47,6 +47,8 @@ try {
 [IO.File]::Delete($guiPath)
 [IO.File]::Delete((Join-Path $installDirectory 'deployment.py'))
 [IO.File]::Delete((Join-Path $installDirectory 'cockpit_config.py'))
+[IO.File]::Delete((Join-Path $installDirectory 'localization.py'))
+[IO.File]::Delete((Join-Path $installDirectory 'dcs-eyes.ico'))
 [IO.File]::Delete($helper)
 [IO.File]::Delete((Join-Path $installDirectory 'JsonCpp-LICENSE.txt'))
 foreach ($name in @('FA-18C.json', 'JF-17.json', 'TF-51D.json')) {
