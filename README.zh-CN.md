@@ -30,3 +30,7 @@ ctest --test-dir build -C Release --output-on-failure
 ```
 
 若要打包单个 EXE，请在 CMake 使用的 Python 环境中安装 PyInstaller，再运行 `cmake --build build --config Release --target standalone_gui`。离线配置、其他工具链和设置文件的详细说明见 [English README](README.md)。
+
+如需修改构建的默认配置，请编辑 [dcs-eyes-defaults.json](dcs-eyes-defaults.json)。CMake 会用它生成安装使用的 INI 和插件内置默认值，独立版 EXE 也会打包此 JSON 供界面和「重置配置」使用。已安装的配置仍保存在 `dcs-eyes.ini` 中，升级时会保留。
+
+[Windows 构建工作流](.github/workflows/windows.yml) 会在提交到 `main`、提交拉取请求或手动运行时执行测试并上传 EXE。推送与 `CMakeLists.txt` 中版本号一致的 `v<版本号>` 标签即可发布到 GitHub Releases。发布新版本时还需递增 `DCS_EYES_LAYER_VERSION`，界面才会提示更新。

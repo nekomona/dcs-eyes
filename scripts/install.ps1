@@ -18,16 +18,17 @@ $registryPath = 'SOFTWARE\Khronos\OpenXR\1\ApiLayers\Implicit'
 $dllName = 'dcs_eyes.dll'
 $manifestName = 'dcs-eyes.json'
 $configName = 'dcs-eyes.ini'
+$factoryDefaultsName = 'dcs-eyes-defaults.json'
 $guiName = 'dcs_eyes_gui.py'
 $guiFiles = @()
 if (-not $LayerOnly) {
-    $guiFiles = @($guiName, 'deployment.py', 'cockpit_config.py', 'localization.py', 'dcs-eyes.ico')
+    $guiFiles = @($guiName, 'deployment.py', 'cockpit_config.py', 'localization.py', 'settings_defaults.py', 'dcs-eyes.ico')
 }
 $manifestPath = Join-Path $installDirectory $manifestName
 $inventory = Join-Path $installDirectory $dcsEyesProfilesName
 
 $packageFiles = @{}
-foreach ($name in @($dllName, $manifestName, $configName, $dcsEyesHookName) + $guiFiles) {
+foreach ($name in @($dllName, $manifestName, $configName, $factoryDefaultsName, $dcsEyesHookName) + $guiFiles) {
     $item = Get-Item -LiteralPath (Join-Path $PackageDirectory $name)
     if ($item.PSIsContainer) {
         throw "Expected a file at '$($item.FullName)'."
@@ -104,7 +105,7 @@ if (-not [IO.File]::Exists($configPath)) {
     }
 }
 
-foreach ($name in @($dllName, $manifestName) + $guiFiles) {
+foreach ($name in @($dllName, $manifestName, $factoryDefaultsName) + $guiFiles) {
     $destination = Join-Path $installDirectory $name
     Write-DcsEyesFile $destination {
         param($stage)

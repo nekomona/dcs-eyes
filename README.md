@@ -25,6 +25,10 @@ cmake --install build --config Release --prefix build/package
 
 To build the standalone EXE, install PyInstaller in the CMake Python environment and run `cmake --build build --config Release --target standalone_gui`.
 
+Edit [dcs-eyes-defaults.json](dcs-eyes-defaults.json) to change the defaults for a build. CMake generates the installer INI and the native layer's fallback values from it. The standalone EXE includes the JSON for the GUI and **Reset config**. Installed users continue to edit `dcs-eyes.ini`, and upgrades keep saved settings.
+
+The [Windows workflow](.github/workflows/windows.yml) runs the tests and uploads the EXE for pull requests, pushes to `main`, and manual runs. Push a `v<version>` tag matching `project(DcsEyes VERSION ...)` in `CMakeLists.txt` to publish the EXE on GitHub Releases. Increment `DCS_EYES_LAYER_VERSION` with a new installable version so the GUI offers an update.
+
 With MinGW-w64 and Ninja on `PATH`, replace the configure command with `cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release`.
 
 For an offline configure, extract the Khronos OpenXR-SDK `release-1.1.53` source and add `-DFETCHCONTENT_SOURCE_DIR_OPENXR_HEADERS=C:/path/to/OpenXR-SDK` to the configure command.

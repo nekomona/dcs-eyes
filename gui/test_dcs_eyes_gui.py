@@ -17,6 +17,7 @@ from dcs_eyes_gui import (
     read_headset_calibration, reset_configuration, settings_mutex, validate_gaze, validate_joystick, validate_keyboard,
 )
 from localization import choose_language, system_language
+from settings_defaults import defaults_path, generate_build_defaults
 
 
 GUID = "{12345678-1234-1234-1234-123456789ABC}"
@@ -418,7 +419,9 @@ class WindowTests(unittest.TestCase):
             self.assertFalse(custom.exists())
             self.assertTrue(bundled.exists())
             document = SettingsFile.read(config)
-            factory = SettingsFile.read(Path(__file__).resolve().parents[1] / "dcs-eyes.ini")
+            build = folder / "build"
+            generate_build_defaults(defaults_path(), build)
+            factory = SettingsFile.read(build / "dcs-eyes.ini")
             for section, key in DEFAULTS:
                 self.assertEqual(document.get(section, key, None), factory.get(section, key, None))
             self.assertFalse(document.has_section("Calibration"))

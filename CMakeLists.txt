@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.24)
-project(DcsEyes VERSION 1.12.1 LANGUAGES CXX)
-set(DCS_EYES_LAYER_VERSION 35)
+project(DcsEyes VERSION 1.12.2 LANGUAGES CXX)
+set(DCS_EYES_LAYER_VERSION 36)
 
 if(NOT WIN32)
     message(FATAL_ERROR "DCS Eyes requires Windows.")
@@ -28,6 +28,13 @@ FetchContent_Declare(openxr_headers
 FetchContent_MakeAvailable(openxr_headers)
 
 find_package(Python3 3.8 REQUIRED COMPONENTS Interpreter)
+set(settings_defaults "${CMAKE_CURRENT_SOURCE_DIR}/dcs-eyes-defaults.json")
+set(settings_generator "${CMAKE_CURRENT_SOURCE_DIR}/gui/settings_defaults.py")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${settings_defaults}" "${settings_generator}")
+execute_process(COMMAND "${Python3_EXECUTABLE}" "${settings_generator}"
+    "${settings_defaults}" "${CMAKE_CURRENT_BINARY_DIR}" COMMAND_ERROR_IS_FATAL ANY)
+include_directories("${CMAKE_CURRENT_BINARY_DIR}/generated")
+
 set(cockpit_data_directory "${CMAKE_CURRENT_SOURCE_DIR}/cockpit-positions/data")
 set(cockpit_defaults "${CMAKE_CURRENT_BINARY_DIR}/cockpits-defaults")
 foreach(module FA-18C JF-17 TF-51D)
@@ -80,6 +87,7 @@ configure_file(dcs-eyes.json.in dcs-eyes.json @ONLY)
 add_custom_target(standalone_gui
     COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/package_gui.py"
         --dll "$<TARGET_FILE:dcs_eyes>" --manifest "${CMAKE_CURRENT_BINARY_DIR}/dcs-eyes.json"
+        --settings "${CMAKE_CURRENT_BINARY_DIR}/dcs-eyes.ini"
         --cockpits "${cockpit_defaults}"
         --json-license "${jsoncpp_source}/LICENSE"
         --work "${CMAKE_CURRENT_BINARY_DIR}/standalone-gui" --output "${CMAKE_CURRENT_BINARY_DIR}"
@@ -95,7 +103,8 @@ install(DIRECTORY cockpit-positions/tools/ DESTINATION cockpit_exporter
     FILES_MATCHING PATTERN "*.py" PATTERN "*.lua" PATTERN "__pycache__" EXCLUDE)
 install(FILES
     "${CMAKE_CURRENT_BINARY_DIR}/dcs-eyes.json"
-    dcs-eyes.ini
+    "${CMAKE_CURRENT_BINARY_DIR}/dcs-eyes.ini"
+    "${settings_defaults}"
     README.md
     README.zh-CN.md
     gui/dcs-eyes.ico
@@ -103,6 +112,7 @@ install(FILES
     gui/deployment.py
     gui/cockpit_config.py
     gui/localization.py
+    gui/settings_defaults.py
     scripts/dcs-eyes-view.lua
     scripts/dcs-eyes-install-common.ps1
     scripts/install.ps1

@@ -1,4 +1,5 @@
 #include "input.hpp"
+#include "dcs_eyes_defaults.hpp"
 #include "settings_ini.hpp"
 
 #ifndef WIN32_LEAN_AND_MEAN
@@ -262,20 +263,22 @@ std::array<Binding, action_count> read_bindings(const IniDocument& config, Log l
     struct SettingNames {
         const char* keyboard;
         const char* joystick;
+        const char* default_keyboard;
+        const char* default_joystick;
         std::string_view action;
     };
     constexpr std::array<SettingNames, action_count> names{{
-        {"ToggleKey", "ToggleJoystick", "toggle"},
-        {"LeftClickKey", "LeftClickJoystick", "left click"},
-        {"RightClickKey", "RightClickJoystick", "right click"},
-        {"MenuRecenterKey", "MenuRecenterJoystick", "recenter menu"},
-        {"MenuOverrideKey", "MenuOverrideJoystick", "hold menu mapping"},
+        {"ToggleKey", "ToggleJoystick", factory_defaults::ToggleKey, factory_defaults::ToggleJoystick, "toggle"},
+        {"LeftClickKey", "LeftClickJoystick", factory_defaults::LeftClickKey, factory_defaults::LeftClickJoystick, "left click"},
+        {"RightClickKey", "RightClickJoystick", factory_defaults::RightClickKey, factory_defaults::RightClickJoystick, "right click"},
+        {"MenuRecenterKey", "MenuRecenterJoystick", factory_defaults::MenuRecenterKey, factory_defaults::MenuRecenterJoystick, "recenter menu"},
+        {"MenuOverrideKey", "MenuOverrideJoystick", factory_defaults::MenuOverrideKey, factory_defaults::MenuOverrideJoystick, "hold menu mapping"},
     }};
     std::array<Binding, action_count> bindings{};
     for (std::size_t i = 0; i < bindings.size(); ++i) {
         const auto& name = names[i];
-        const auto keyboard = parse_keyboard(setting(config, name.keyboard, "NONE"));
-        const auto joystick_setting = setting(config, name.joystick, "NONE");
+        const auto keyboard = parse_keyboard(setting(config, name.keyboard, name.default_keyboard));
+        const auto joystick_setting = setting(config, name.joystick, name.default_joystick);
         auto joystick = parse_joystick(joystick_setting);
         if (!keyboard && log) {
             log("Invalid keyboard binding for " + std::string(name.action));

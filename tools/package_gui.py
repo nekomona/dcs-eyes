@@ -8,11 +8,12 @@ import subprocess
 import sys
 
 
-def package(dll, manifest, cockpits, json_license, work, output, name):
+def package(dll, manifest, settings, cockpits, json_license, work, output, name):
     root = Path(__file__).resolve().parents[1]
+    work, output = work.resolve(), output.resolve()
     payload = work / "payload"
     payload.mkdir(parents=True, exist_ok=True)
-    for path in (dll, manifest, root / "dcs-eyes.ini", root / "scripts/install.ps1",
+    for path in (dll, manifest, settings, root / "dcs-eyes-defaults.json", root / "scripts/install.ps1",
                  root / "scripts/uninstall.ps1", root / "scripts/dcs-eyes-install-common.ps1",
                  root / "scripts/dcs-eyes-view.lua"):
         shutil.copyfile(path, payload / path.name)
@@ -35,8 +36,8 @@ def package(dll, manifest, cockpits, json_license, work, output, name):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    for option in ("dll", "manifest", "cockpits", "json-license", "work", "output"):
+    for option in ("dll", "manifest", "settings", "cockpits", "json-license", "work", "output"):
         parser.add_argument(f"--{option}", type=Path, required=True)
     parser.add_argument("--name", required=True)
     args = parser.parse_args()
-    package(args.dll, args.manifest, args.cockpits, args.json_license, args.work, args.output, args.name)
+    package(args.dll, args.manifest, args.settings, args.cockpits, args.json_license, args.work, args.output, args.name)

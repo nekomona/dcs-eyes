@@ -48,6 +48,8 @@ try {
 [IO.File]::Delete((Join-Path $installDirectory 'deployment.py'))
 [IO.File]::Delete((Join-Path $installDirectory 'cockpit_config.py'))
 [IO.File]::Delete((Join-Path $installDirectory 'localization.py'))
+[IO.File]::Delete((Join-Path $installDirectory 'settings_defaults.py'))
+[IO.File]::Delete((Join-Path $installDirectory 'dcs-eyes-defaults.json'))
 [IO.File]::Delete((Join-Path $installDirectory 'dcs-eyes.ico'))
 [IO.File]::Delete($helper)
 [IO.File]::Delete((Join-Path $installDirectory 'JsonCpp-LICENSE.txt'))

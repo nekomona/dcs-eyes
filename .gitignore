@@ -1,3 +1,7 @@
 /build/
 /out/
+/.venv/
+/dcs-eyes.ini
+/dcs-eyes-calibration.ini
+/dcs-eyes.log
 __pycache__/

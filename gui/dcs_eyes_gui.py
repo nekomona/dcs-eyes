@@ -26,6 +26,7 @@ from typing import Optional
 
 from deployment import Deployment, Layer, SETTINGS, registered_layers, hook_status
 from localization import LANGUAGES, Translator, system_language
+from settings_defaults import defaults_path, ini_value, load_defaults
 import cockpit_config
 
 
@@ -38,15 +39,15 @@ ACTIONS = (
 )
 SETUP_ACTIONS = ACTIONS[:4]
 GAZE_FIELDS = (
-    ("Smoothing (ms)", "SmoothMilliseconds", "35", 0.0, 1000.0),
-    ("Horizontal offset", "OffsetX", "-0.05", -1.0, 1.0),
-    ("Vertical offset", "OffsetY", "0", -1.0, 1.0),
-    ("Horizontal scale", "ScaleX", "1.2", 0.01, 10.0),
-    ("Vertical scale", "ScaleY", "1.3", 0.01, 10.0),
-    ("Snap X gain", "CockpitSnapGainX", "1.5", 0.01, 10.0),
-    ("Snap Y gain", "CockpitSnapGainY", "1.1428571428571428", 0.01, 10.0),
-    ("Head drag gain", "HeadDragGain", "1", 0.01, 10.0),
-    ("Head scroll gain", "HeadScrollGain", "12", 0.01, 120.0),
+    ("Smoothing (ms)", "SmoothMilliseconds", 0.0, 1000.0),
+    ("Horizontal offset", "OffsetX", -1.0, 1.0),
+    ("Vertical offset", "OffsetY", -1.0, 1.0),
+    ("Horizontal scale", "ScaleX", 0.01, 10.0),
+    ("Vertical scale", "ScaleY", 0.01, 10.0),
+    ("Snap X gain", "CockpitSnapGainX", 0.01, 10.0),
+    ("Snap Y gain", "CockpitSnapGainY", 0.01, 10.0),
+    ("Head drag gain", "HeadDragGain", 0.01, 10.0),
+    ("Head scroll gain", "HeadScrollGain", 0.01, 120.0),
 )
 CALIBRATION_SECTION = "Calibration"
 LEGACY_CALIBRATION = "dcs-eyes-calibration.ini"
@@ -64,13 +65,10 @@ COCKPIT_SNAP_SETTING = ("Gaze", "CockpitSnap")
 COCKPIT_SNAP_DEGREES_SETTING = ("Gaze", "CockpitSnapDegrees")
 SHOW_COCKPIT_SNAP_SETTING = ("Gaze", "ShowCockpitSnapInVr")
 DEFAULTS = {
-    ("Bindings", action + suffix): "none"
-    for _, action in ACTIONS
-    for suffix in ("Key", "Joystick")
+    (section, key): ini_value(value)
+    for section, settings in load_defaults(defaults_path()).items()
+    for key, value in settings.items()
 }
-DEFAULTS.update({("Gaze", key): default for _, key, default, _, _ in GAZE_FIELDS})
-DEFAULTS.update({COCKPIT_DEPTH_SETTING: "1", SHOW_COCKPIT_DEPTH_SETTING: "0"})
-DEFAULTS.update({COCKPIT_SNAP_SETTING: "1", COCKPIT_SNAP_DEGREES_SETTING: "1.5", SHOW_COCKPIT_SNAP_SETTING: "0"})
 HEADER = re.compile(r"^\s*\[([^\]\r\n]+)\]\s*(?:[;#].*)?$")
 GUID = r"\{[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}\}"
 DEVICE_LOG = re.compile(rf"^DirectInput joystick (\d+) ({GUID}) (.+)$", re.IGNORECASE)
@@ -894,11 +892,11 @@ class SettingsWindow:
         self.calibration_valid = False
         self.calibration_progress = None
         self.calibration_summary = tk.StringVar()
-        self.cockpit_depth_correction = tk.BooleanVar(value=True)
-        self.show_depth_in_vr = tk.BooleanVar(value=False)
-        self.cockpit_snap = tk.BooleanVar(value=True)
+        self.cockpit_depth_correction = tk.BooleanVar(value=setting_enabled(DEFAULTS[COCKPIT_DEPTH_SETTING]))
+        self.show_depth_in_vr = tk.BooleanVar(value=setting_enabled(DEFAULTS[SHOW_COCKPIT_DEPTH_SETTING]))
+        self.cockpit_snap = tk.BooleanVar(value=setting_enabled(DEFAULTS[COCKPIT_SNAP_SETTING]))
         self.cockpit_snap_degrees = tk.StringVar(value=DEFAULTS[COCKPIT_SNAP_DEGREES_SETTING])
-        self.show_cockpit_snap = tk.BooleanVar(value=False)
+        self.show_cockpit_snap = tk.BooleanVar(value=setting_enabled(DEFAULTS[SHOW_COCKPIT_SNAP_SETTING]))
         self.baseline = None
         self.last_sample = 0.0
         self.preview_is_live = False
@@ -1209,8 +1207,8 @@ class SettingsWindow:
         for column, group in enumerate((GAZE_FIELDS[:5], GAZE_FIELDS[5:])):
             group_frame = ttk.Frame(fields, style="Card.TFrame")
             group_frame.grid(row=0, column=column, sticky="nw", padx=(0, 24) if column == 0 else 0)
-            for row, (label, key, default, low, high) in enumerate(group):
-                value = self.gaze[key] = tk.StringVar(value=default)
+            for row, (label, key, low, high) in enumerate(group):
+                value = self.gaze[key] = tk.StringVar(value=DEFAULTS["Gaze", key])
                 hint = self.tr("notches/rad") if key == "HeadScrollGain" else self.tr("{low:g} to {high:g}", low=low, high=high)
                 self.add_numeric_field(group_frame, row, label, value, hint)
 
@@ -1826,7 +1824,7 @@ class SettingsWindow:
                                    if device_key.casefold() in (item.guid.casefold(), item.index)), None)
                     if device is not None and device.buttons and int(button) > device.buttons:
                         raise ValueError(self.tr("{device} reports {count} buttons.", device=device.name, count=device.buttons))
-            for label, field, _, low, high in GAZE_FIELDS:
+            for label, field, low, high in GAZE_FIELDS:
                 key = "Gaze", field
                 values[key] = validate_gaze(raw[key], low, high, self.tr)
             values[COCKPIT_DEPTH_SETTING] = "1" if raw[COCKPIT_DEPTH_SETTING] else "0"

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "dcs_eyes_defaults.hpp"
 #include "input.hpp"
 
 #include <openxr/openxr.h>
@@ -9,20 +10,20 @@
 namespace dcs_eyes {
 
 struct GazeSettings {
-    float smooth_milliseconds{35.0f};
-    float offset_x{-0.05f};
-    float offset_y{};
-    float scale_x{1.2f};
-    float scale_y{1.3f};
-    bool cockpit_depth_correction{true};
-    bool show_cockpit_depth_in_vr{};
-    bool cockpit_snap{true};
-    float cockpit_snap_degrees{1.5f};
-    bool show_cockpit_snap_in_vr{};
-    float cockpit_snap_gain_x{1.5f};
-    float cockpit_snap_gain_y{8.0f / 7.0f};
-    float head_drag_gain{1.0f};
-    float head_scroll_gain{12.0f}; // Wheel notches per radian of yaw.
+    float smooth_milliseconds{factory_defaults::SmoothMilliseconds};
+    float offset_x{factory_defaults::OffsetX};
+    float offset_y{factory_defaults::OffsetY};
+    float scale_x{factory_defaults::ScaleX};
+    float scale_y{factory_defaults::ScaleY};
+    bool cockpit_depth_correction{factory_defaults::CockpitDepthCorrection};
+    bool show_cockpit_depth_in_vr{factory_defaults::ShowCockpitDepthInVr};
+    bool cockpit_snap{factory_defaults::CockpitSnap};
+    float cockpit_snap_degrees{factory_defaults::CockpitSnapDegrees};
+    bool show_cockpit_snap_in_vr{factory_defaults::ShowCockpitSnapInVr};
+    float cockpit_snap_gain_x{factory_defaults::CockpitSnapGainX};
+    float cockpit_snap_gain_y{factory_defaults::CockpitSnapGainY};
+    float head_drag_gain{factory_defaults::HeadDragGain};
+    float head_scroll_gain{factory_defaults::HeadScrollGain}; // Wheel notches per radian of yaw.
 };
 
 enum class GazeView { menu, cockpit };
