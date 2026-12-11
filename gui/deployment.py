@@ -2,10 +2,12 @@
 
 import ctypes
 from ctypes import wintypes
+from contextlib import contextmanager
 from dataclasses import dataclass
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import uuid
@@ -108,6 +110,68 @@ def hook_status(directory, translate=Translator("en-US")):
                      installed=installed, available=len(available))
 
 
+def run_powershell(arguments, directory):
+    windows = ctypes.create_unicode_buffer(32768)
+    kernel = ctypes.windll.kernel32
+    if not kernel.GetWindowsDirectoryW(windows, len(windows)):
+        raise ctypes.WinError()
+    powershell = Path(windows.value) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
+    command = [str(powershell), "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", *arguments]
+    # Start the system shell with its normal DLL search path after PyInstaller's bootloader.
+    dll_directory = ctypes.create_unicode_buffer(32768)
+    kernel.GetDllDirectoryW(len(dll_directory), dll_directory)
+    try:
+        kernel.SetDllDirectoryW(None)
+        process = subprocess.Popen(command, cwd=directory, stdin=subprocess.DEVNULL,
+                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                   creationflags=subprocess.CREATE_NO_WINDOW)
+    finally:
+        kernel.SetDllDirectoryW(dll_directory.value or None)
+    with process:
+        output, _ = process.communicate()
+    try:
+        message = output.decode("utf-8")
+    except UnicodeDecodeError:
+        message = output.decode("oem", errors="replace")
+    if process.returncode:
+        raise OSError(message.strip() or f"Deployment exited with code {process.returncode}.")
+    return message.strip()
+
+
+@contextmanager
+def bundled_tk_libraries():
+    if not getattr(sys, "frozen", False):
+        yield
+        return
+    bundle = Path(sys._MEIPASS)
+    if str(bundle).isascii() and str(bundle.resolve()).isascii():
+        yield
+        return
+    # Tcl 8.6 can normalize paths back to the Unicode extraction directory, so stage its data at an ASCII path.
+    script = """
+        $ErrorActionPreference = 'Stop'
+        . (Join-Path $PWD.ProviderPath 'payload\\dcs-eyes-install-common.ps1')
+        $common = [Environment]::GetFolderPath('CommonApplicationData')
+        (New-DcsEyesPrivateDirectory $common).Path
+    """
+    libraries = {name: os.environ[name] for name in ("TCL_LIBRARY", "TK_LIBRARY")}
+    directory = Path(run_powershell(["-Command", script], bundle))
+    if not directory.is_absolute() or not directory.name.startswith("DcsEyes-") or not directory.is_dir():
+        raise OSError("Could not create a private directory for the bundled Tcl/Tk libraries.")
+    try:
+        for name, original in libraries.items():
+            destination = directory / Path(original).name
+            shutil.copytree(original, destination)
+            os.environ[name] = str(destination)
+        if (bundle / "tcl8").is_dir():
+            shutil.copytree(bundle / "tcl8", directory / "tcl8")
+        shutil.copyfile(bundle / "dcs-eyes.ico", directory / "dcs-eyes.ico")
+        yield
+    finally:
+        os.environ.update(libraries)
+        shutil.rmtree(directory)
+
+
 class Deployment:
     def __init__(self):
         self.directory = installation_directory().resolve()
@@ -125,30 +189,11 @@ class Deployment:
     def run(self, action, profile=None):
         if not self.payload or action not in ("install", "uninstall"):
             raise ValueError("The installation payload is unavailable.")
-        windows = ctypes.create_unicode_buffer(32768)
-        if not ctypes.windll.kernel32.GetWindowsDirectoryW(windows, len(windows)):
-            raise ctypes.WinError()
-        powershell = Path(windows.value) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
-        command = [str(powershell), "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-                   "-File", str(self.payload / f"{action}.ps1")]
+        arguments = ["-File", str(self.payload / f"{action}.ps1")]
         if action == "install":
-            command.extend(("-PackageDirectory", str(self.payload), "-LayerOnly"))
+            arguments.extend(("-PackageDirectory", str(self.payload), "-LayerOnly"))
             if getattr(sys, "frozen", False):
-                command.extend(("-ExporterExecutable", sys.executable))
+                arguments.extend(("-ExporterExecutable", sys.executable))
         if profile is not None:
-            command.extend(("-DcsProfilePath", str(profile)))
-        # Start the system shell with its normal DLL search path after PyInstaller's bootloader.
-        kernel = ctypes.windll.kernel32
-        dll_directory = ctypes.create_unicode_buffer(32768)
-        kernel.GetDllDirectoryW(len(dll_directory), dll_directory)
-        try:
-            kernel.SetDllDirectoryW(None)
-            process = subprocess.Popen(command, cwd=self.payload, stdin=subprocess.DEVNULL,
-                                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="oem",
-                                       errors="replace", creationflags=subprocess.CREATE_NO_WINDOW)
-        finally:
-            kernel.SetDllDirectoryW(dll_directory.value or None)
-        with process:
-            output, _ = process.communicate()
-        if process.returncode:
-            raise OSError(output.strip() or f"Deployment exited with code {process.returncode}.")
+            arguments.extend(("-DcsProfilePath", str(profile)))
+        run_powershell(arguments, self.payload)

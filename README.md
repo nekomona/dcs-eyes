@@ -41,6 +41,8 @@ Close DCS, then run this from the workspace root in a regular PowerShell window 
 
 The installer registers the layer for the current Windows user and adds a DCS GameGUI hook under the Saved Games profile's `Scripts\Hooks` directory. For a custom DCS profile, pass `-DcsProfilePath` with its full path. On upgrade, an installation still using the four previous calibration defaults receives the new defaults. Custom calibration stays in the existing settings file. [DCS Saved Games profiles](https://www.digitalcombatsimulator.com/en/support/faq/custom_settings/) · [DCS GameGUI callbacks](https://github.com/Zaretto/acEFM/blob/master/DCS-API/DCS_ControlAPI.md#gui-callbacks)
 
+For Windows profiles with non-ASCII paths, the installer gives OpenXR and the DCS Lua hook an ASCII path to the same installation. It uses an existing short path when available or creates a private directory junction under `ProgramData`. The settings and logs stay in Local AppData.
+
 ## Configuration and live preview
 
 Open the standalone EXE again to edit settings. **Setup** guides you through installation, the DCS VR connection, the four main bindings, and headset calibration. **Advanced** contains stereo depth correction, cockpit snapping, the menu mode override, aircraft maps, and fine-tuning. **Diagnostics** contains live graphs, headset overlays, and an **Open log** button. Settings are kept next to the layer DLL, typically in `%LOCALAPPDATA%\DcsEyes\dcs-eyes.ini`. Diagnostics shows the settings file and the version running in DCS.

@@ -1,6 +1,11 @@
 $dcsEyesHookName = 'dcs-eyes-view.lua'
 $dcsEyesHookMarker = '-- DCS Eyes Saved Games view hook'
 $dcsEyesProfilesName = 'dcs-eyes-hook-profiles.txt'
+$dcsEyesLoaderAliasName = 'dcs-eyes-loader-alias.txt'
+
+if ([Console]::IsOutputRedirected) {
+    [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+}
 
 function Get-DcsEyesOtherRegistrations([string] $RegistryPath, [string] $CanonicalManifest) {
     $hive = [Microsoft.Win32.RegistryKey]::OpenBaseKey('CurrentUser', 'Registry64')
@@ -35,33 +40,151 @@ function Get-DcsEyesOtherRegistrations([string] $RegistryPath, [string] $Canonic
     }
 }
 
+function Get-DcsEyesNativePaths {
+    if ($script:dcsEyesNativePaths) { return $script:dcsEyesNativePaths }
+    # Windows PowerShell's Add-Type compiler can fail when its TEMP path contains Unicode.
+    $assemblyName = [Reflection.AssemblyName]::new('DcsEyes.NativePaths')
+    $access = [Reflection.Emit.AssemblyBuilderAccess]::Run
+    $assembly = if ($PSVersionTable.PSEdition -eq 'Core') {
+        [Reflection.Emit.AssemblyBuilder]::DefineDynamicAssembly($assemblyName, $access)
+    } else {
+        [AppDomain]::CurrentDomain.DefineDynamicAssembly($assemblyName, $access)
+    }
+    $module = $assembly.DefineDynamicModule($assemblyName.Name)
+    $native = $module.DefineType('DcsEyes.NativePaths')
+    $attributes = [Reflection.MethodAttributes]'Public,Static,PinvokeImpl'
+    $managed = [Reflection.CallingConventions]::Standard
+    $calling = [Runtime.InteropServices.CallingConvention]::Winapi
+    $wide = [Runtime.InteropServices.CharSet]::Unicode
+    $knownFolder = $native.DefinePInvokeMethod('SHGetKnownFolderPath', 'shell32.dll', $attributes,
+        $managed, [int], [type[]]@([guid].MakeByRefType(), [uint32], [IntPtr], [IntPtr].MakeByRefType()), $calling, $wide)
+    $shortPath = $native.DefinePInvokeMethod('GetShortPathNameW', 'kernel32.dll', $attributes,
+        $managed, [uint32], [type[]]@([string], [Text.StringBuilder], [uint32]), $calling, $wide)
+    foreach ($method in @($knownFolder, $shortPath)) {
+        $method.SetImplementationFlags($method.GetMethodImplementationFlags() -bor [Reflection.MethodImplAttributes]::PreserveSig)
+    }
+    $script:dcsEyesNativePaths = $native.CreateType()
+    return $script:dcsEyesNativePaths
+}
+
 function Get-DcsEyesSavedGames {
-    if (-not ('DcsEyes.KnownFolders' -as [type])) {
-        Add-Type -TypeDefinition @'
-using System;
-using System.Runtime.InteropServices;
+    $native = Get-DcsEyesNativePaths
+    $id = [guid]'4C5C32FF-BB9D-43B0-B5B4-2D72E54EAAA4'
+    $path = [IntPtr]::Zero
+    try {
+        [Runtime.InteropServices.Marshal]::ThrowExceptionForHR(
+            $native::SHGetKnownFolderPath([ref]$id, 0x4000, [IntPtr]::Zero, [ref]$path))
+        [Runtime.InteropServices.Marshal]::PtrToStringUni($path)
+    } finally {
+        [Runtime.InteropServices.Marshal]::FreeCoTaskMem($path)
+    }
+}
 
-namespace DcsEyes {
-    public static class KnownFolders {
-        [DllImport("shell32.dll", ExactSpelling = true)]
-        private static extern int SHGetKnownFolderPath(ref Guid id, uint flags, IntPtr token, out IntPtr path);
+function Get-DcsEyesAsciiPath([string] $Path) {
+    # OpenXR passes UTF-8 paths to narrow filesystem APIs, and Lua 5.1 loads DLLs with LoadLibraryA.
+    # A semicolon is also interpreted as a path separator by the OpenXR loader on Windows.
+    if ($Path -and $Path -notmatch '[^\x20-\x7e]|;') { return $Path }
+    $native = Get-DcsEyesNativePaths
+    $size = $native::GetShortPathNameW($Path, $null, 0)
+    if (-not $size) { return }
+    $buffer = [Text.StringBuilder]::new([int]$size)
+    $length = $native::GetShortPathNameW($Path, $buffer, $size)
+    if (-not $length -or $length -ge $size) { return }
+    $short = $buffer.ToString()
+    if ($short -and $short -notmatch '[^\x20-\x7e]|;') { return $short }
+}
 
-        public static string SavedGames() {
-            Guid id = new Guid("4C5C32FF-BB9D-43B0-B5B4-2D72E54EAAA4");
-            IntPtr path;
-            int result = SHGetKnownFolderPath(ref id, 0x4000, IntPtr.Zero, out path);
-            try {
-                Marshal.ThrowExceptionForHR(result);
-                return Marshal.PtrToStringUni(path);
-            } finally {
-                Marshal.FreeCoTaskMem(path);
-            }
+function Get-DcsEyesLoaderAlias([string] $InstallDirectory, [string] $CommonDirectory) {
+    $record = Join-Path $InstallDirectory $dcsEyesLoaderAliasName
+    if ([IO.File]::Exists($record)) {
+        $id = [IO.File]::ReadAllText($record).Trim()
+        if ($id -cmatch '^[a-f0-9]{32}$') {
+            $common = Get-DcsEyesAsciiPath $CommonDirectory
+            if ($common) { return [IO.Path]::Combine($common, "DcsEyes-$id", 'layer') }
         }
     }
 }
-'@
+
+function Test-DcsEyesPrivateJunction([string] $Alias, [string] $Directory) {
+    if (-not $Alias -or -not [IO.Directory]::Exists($Alias)) { return $false }
+    $parent = Get-Item -LiteralPath ([IO.Path]::GetDirectoryName($Alias)) -Force
+    if ($parent.Attributes -band [IO.FileAttributes]::ReparsePoint) { return $false }
+    if ($PSVersionTable.PSEdition -eq 'Core') {
+        $acl = [IO.FileSystemAclExtensions]::GetAccessControl($parent)
+    } else {
+        $acl = $parent.GetAccessControl()
     }
-    [DcsEyes.KnownFolders]::SavedGames()
+    $user = [Security.Principal.WindowsIdentity]::GetCurrent().User
+    if (-not $acl.AreAccessRulesProtected -or $acl.GetOwner([Security.Principal.SecurityIdentifier]) -ne $user) {
+        return $false
+    }
+    $item = Get-Item -LiteralPath $Alias -Force
+    if ($item.LinkType -ne 'Junction') { return $false }
+    $target = [string]($item.Target | Select-Object -First 1)
+    if ($target.StartsWith('\\?\') -or $target.StartsWith('\??\')) { $target = $target.Substring(4) }
+    return $target.TrimEnd('\') -eq $Directory.TrimEnd('\')
+}
+
+function New-DcsEyesPrivateDirectory([string] $CommonDirectory) {
+    $common = Get-DcsEyesAsciiPath $CommonDirectory
+    if (-not $common) { throw 'Could not find an ASCII path for the shared Windows data folder.' }
+    $id = [Guid]::NewGuid().ToString('N')
+    $parent = Join-Path $common "DcsEyes-$id"
+    $user = [Security.Principal.WindowsIdentity]::GetCurrent().User
+    $acl = [Security.AccessControl.DirectorySecurity]::new()
+    $acl.SetOwner($user)
+    $acl.SetAccessRuleProtection($true, $false)
+    foreach ($sid in @($user, [Security.Principal.SecurityIdentifier]::new('S-1-5-18'),
+                       [Security.Principal.SecurityIdentifier]::new('S-1-5-32-544'))) {
+        $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
+            $sid, 'FullControl', 'ContainerInherit, ObjectInherit', 'None', 'Allow'))
+    }
+    if ($PSVersionTable.PSEdition -eq 'Core') {
+        [void][IO.FileSystemAclExtensions]::CreateDirectory($acl, $parent)
+    } else {
+        [void][IO.Directory]::CreateDirectory($parent, $acl)
+    }
+    [pscustomobject]@{ Path = $parent; Id = $id }
+}
+
+function New-DcsEyesPrivateJunction([string] $Directory, [string] $CommonDirectory) {
+    $private = New-DcsEyesPrivateDirectory $CommonDirectory
+    $parent = $private.Path
+    $alias = Join-Path $parent 'layer'
+    try {
+        [void](New-Item -ItemType Junction -Path $alias -Value $Directory)
+        if (-not (Test-DcsEyesPrivateJunction $alias $Directory)) {
+            throw 'Could not verify the private DCS Eyes directory junction.'
+        }
+    } catch {
+        if (Test-DcsEyesPrivateJunction $alias $Directory) { [IO.Directory]::Delete($alias) }
+        if ([IO.Directory]::Exists($parent) -and -not @(Get-ChildItem -LiteralPath $parent -Force).Count) {
+            [IO.Directory]::Delete($parent)
+        }
+        throw
+    }
+    [pscustomobject]@{ Path = $alias; Id = $private.Id }
+}
+
+function Get-DcsEyesLoaderDirectory([string] $InstallDirectory, [string] $CommonDirectory) {
+    $alias = Get-DcsEyesLoaderAlias $InstallDirectory $CommonDirectory
+    if (Test-DcsEyesPrivateJunction $alias $InstallDirectory) { return $alias }
+    $ascii = Get-DcsEyesAsciiPath $InstallDirectory
+    if ($ascii) { return $ascii }
+
+    # Short names are optional. Use a private NTFS junction while keeping files in Local AppData.
+    $junction = New-DcsEyesPrivateJunction $InstallDirectory $CommonDirectory
+    try {
+        Write-DcsEyesFile (Join-Path $InstallDirectory $dcsEyesLoaderAliasName) {
+            param($stage)
+            [IO.File]::WriteAllText($stage, $junction.Id)
+        }
+    } catch {
+        [IO.Directory]::Delete($junction.Path)
+        [IO.Directory]::Delete([IO.Path]::GetDirectoryName($junction.Path))
+        throw
+    }
+    return $junction.Path
 }
 
 function Get-DcsEyesProfiles([string[]] $ExplicitPaths) {

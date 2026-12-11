@@ -11,6 +11,7 @@ $dllPath = Join-Path $installDirectory 'dcs_eyes.dll'
 $guiPath = Join-Path $installDirectory 'dcs_eyes_gui.py'
 $inventory = Join-Path $installDirectory $dcsEyesProfilesName
 $helper = Join-Path $installDirectory 'dcs-eyes-exporter.exe'
+$commonDirectory = [Environment]::GetFolderPath('CommonApplicationData')
 
 if (Get-Process -Name 'DCS' -ErrorAction SilentlyContinue) {
     throw 'Close DCS World before uninstalling DCS Eyes.'
@@ -28,12 +29,19 @@ foreach ($profile in Get-DcsEyesInstalledProfiles $inventory) {
 }
 [IO.File]::Delete($inventory)
 
+$loaderAlias = Get-DcsEyesLoaderAlias $installDirectory $commonDirectory
+$manifestPaths = @($manifestPath)
+foreach ($path in @((Get-DcsEyesAsciiPath $installDirectory), $loaderAlias)) {
+    if ($path) { $manifestPaths += Join-Path $path 'dcs-eyes.json' }
+}
 $hive = [Microsoft.Win32.RegistryKey]::OpenBaseKey('CurrentUser', 'Registry64')
 try {
     $key = $hive.OpenSubKey($registryPath, $true)
     if ($key) {
         try {
-            $key.DeleteValue($manifestPath, $false)
+            foreach ($registeredManifest in $manifestPaths) {
+                $key.DeleteValue($registeredManifest, $false)
+            }
         } finally {
             $key.Dispose()
         }
@@ -41,6 +49,13 @@ try {
 } finally {
     $hive.Dispose()
 }
+
+if (Test-DcsEyesPrivateJunction $loaderAlias $installDirectory) {
+    # Delete the verified junction itself, then its private parent, without traversing the target.
+    [IO.Directory]::Delete($loaderAlias)
+    [IO.Directory]::Delete([IO.Path]::GetDirectoryName($loaderAlias))
+}
+[IO.File]::Delete((Join-Path $installDirectory $dcsEyesLoaderAliasName))
 
 [IO.File]::Delete($manifestPath)
 [IO.File]::Delete($dllPath)

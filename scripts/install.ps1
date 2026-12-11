@@ -72,8 +72,11 @@ foreach ($profile in $profiles) {
 }
 
 [void][IO.Directory]::CreateDirectory($installDirectory)
+$commonDirectory = [Environment]::GetFolderPath('CommonApplicationData')
+$loaderDirectory = Get-DcsEyesLoaderDirectory $installDirectory $commonDirectory
+$loaderManifest = Join-Path $loaderDirectory $manifestName
 $configPath = Join-Path $installDirectory $configName
-$oldRegistrations = @(Get-DcsEyesOtherRegistrations $registryPath $manifestPath)
+$oldRegistrations = @(Get-DcsEyesOtherRegistrations $registryPath $loaderManifest)
 if (-not [IO.File]::Exists($configPath)) {
     $oldSettings = @($oldRegistrations | ForEach-Object { $_.Config } |
                      Where-Object { [IO.File]::Exists($_) } | Sort-Object -Unique)
@@ -147,7 +150,7 @@ if (-not $LayerOnly) {
 }
 
 $trackedProfiles = [string[]]@($profiles + $installedProfiles | Sort-Object -Unique)
-$dllBytes = [Text.Encoding]::Default.GetBytes((Join-Path $installDirectory $dllName))
+$dllBytes = [Text.Encoding]::ASCII.GetBytes((Join-Path $loaderDirectory $dllName))
 $luaDll = '"' + (($dllBytes | ForEach-Object { '\{0:000}' -f $_ }) -join '') + '"'
 $hookSource = [IO.File]::ReadAllText($packageFiles[$dcsEyesHookName])
 if (-not $hookSource.Contains('local installed_dll = nil -- DCS Eyes installer path')) {
@@ -173,7 +176,7 @@ $hive = [Microsoft.Win32.RegistryKey]::OpenBaseKey('CurrentUser', 'Registry64')
 try {
     $key = $hive.CreateSubKey($registryPath)
     try {
-        $key.SetValue($manifestPath, 0, [Microsoft.Win32.RegistryValueKind]::DWord)
+        $key.SetValue($loaderManifest, 0, [Microsoft.Win32.RegistryValueKind]::DWord)
         foreach ($previous in $oldRegistrations) {
             $key.SetValue($previous.Manifest, 1, [Microsoft.Win32.RegistryValueKind]::DWord)
             Write-Output "Disabled old DCS Eyes registration $($previous.Manifest)"
@@ -186,6 +189,7 @@ try {
 }
 
 Write-Output "Installed DCS Eyes in $installDirectory"
+Write-Output "Registered OpenXR manifest $loaderManifest"
 Write-Output "Settings file $configPath"
 if (-not $LayerOnly) {
     Write-Output "Python GUI $(Join-Path $installDirectory $guiName)"

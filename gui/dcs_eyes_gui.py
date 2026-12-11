@@ -24,7 +24,7 @@ import tkinter as tk
 from tkinter import filedialog, font as tkfont, messagebox, ttk
 from typing import Optional
 
-from deployment import Deployment, Layer, SETTINGS, registered_layers, hook_status
+from deployment import Deployment, Layer, SETTINGS, bundled_tk_libraries, registered_layers, hook_status
 from localization import LANGUAGES, Translator, system_language
 from settings_defaults import defaults_path, ini_value, load_defaults
 import cockpit_config
@@ -925,7 +925,8 @@ class SettingsWindow:
 
     def build(self):
         self.root.title("DCS Eyes")
-        self.root.iconbitmap(default=str(Path(__file__).with_name("dcs-eyes.ico")))
+        resources = Path(os.environ["TK_LIBRARY"]).parent if getattr(sys, "frozen", False) else Path(__file__).parent
+        self.root.iconbitmap(default=str(resources / "dcs-eyes.ico"))
         self.root.geometry("1040x750")
         self.root.minsize(900, 640)
         self.configure_theme()
@@ -1693,7 +1694,7 @@ class SettingsWindow:
             self.active_config_mismatch = False
             if reported:
                 try:
-                    path = Path(os.path.normpath(reported))
+                    path = Path(reported).resolve()
                     if path != self.config:
                         registered = self.deployment and any(layer.config == path for layer in registered_layers())
                         clean = self.baseline is None or (
@@ -2031,11 +2032,12 @@ def main():
         # Suppress Windows crash dialogs in the independent worker and its Lua subprocess.
         ctypes.windll.kernel32.SetErrorMode(0x0001 | 0x0002 | 0x8000)
         return cockpit_config.scan_cockpits(args.catalog_directory, args.dcs, args.profile)
-    root = tk.Tk()
     deployment = None if args.config else Deployment()
     config = args.config.expanduser().resolve() if args.config else deployment.config_path(registered_layers())
-    SettingsWindow(root, config, Telemetry(), deployment, args.language or system_language())
-    root.mainloop()
+    with bundled_tk_libraries():
+        root = tk.Tk()
+        SettingsWindow(root, config, Telemetry(), deployment, args.language or system_language())
+        root.mainloop()
 
 
 if __name__ == "__main__":
