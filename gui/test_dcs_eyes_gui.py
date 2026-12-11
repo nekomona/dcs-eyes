@@ -446,10 +446,8 @@ class WindowTests(unittest.TestCase):
                 fields = window.headset_calibration
                 self.assertEqual(fields["YawGain"].get(), "1.1")
                 self.assertIn("legacy", window.calibration_status.get())
-                self.assertEqual(window.gaze["CockpitSnapGainX"].get(), "1.5")
-                self.assertEqual(window.gaze["CockpitSnapGainY"].get(), "1.1428571428571428")
-                self.assertEqual(window.gaze["HeadDragGain"].get(), "1")
-                self.assertEqual(window.gaze["HeadScrollGain"].get(), "12")
+                for key in ("CockpitSnapGainX", "CockpitSnapGainY", "HeadDragGain", "HeadScrollGain"):
+                    self.assertEqual(window.gaze[key].get(), DEFAULTS["Gaze", key], key)
                 window.gaze["HeadDragGain"].set("1.4")
                 window.gaze["HeadScrollGain"].set("18")
                 window.save_settings()
@@ -714,7 +712,7 @@ class WindowTests(unittest.TestCase):
                 self.assertFalse(window.show_depth_in_vr.get())
                 self.assertTrue(window.cockpit_snap.get())
                 self.assertFalse(window.show_cockpit_snap.get())
-                self.assertEqual(window.cockpit_snap_degrees.get(), "1.5")
+                self.assertEqual(window.cockpit_snap_degrees.get(), DEFAULTS["Gaze", "CockpitSnapDegrees"])
                 window.show_sample(Sample.decode(json.dumps({**PAYLOAD, "snap_state": "active",
                                                              "snap_control": "Landing light"})))
                 self.assertEqual(window.snap_status.get(), "Cockpit snap · Snapped to Landing light")
@@ -743,10 +741,8 @@ class WindowTests(unittest.TestCase):
                 self.assertEqual(window.depth_status.get(), "")
                 self.assertEqual(window.snap_status.get(), "Cockpit snap · Waiting for live data.")
                 self.assertEqual(window.gaze["OffsetX"].get(), "0.2")
-                self.assertEqual(window.gaze["OffsetY"].get(), "0")
-                self.assertEqual(window.gaze["ScaleX"].get(), "1.2")
-                self.assertEqual(window.gaze["ScaleY"].get(), "1.3")
-                self.assertEqual(window.gaze["SmoothMilliseconds"].get(), "35")
+                for key in ("OffsetY", "ScaleX", "ScaleY", "SmoothMilliseconds"):
+                    self.assertEqual(window.gaze[key].get(), DEFAULTS["Gaze", key], key)
                 self.assertEqual(window.bindings["Toggle"].device.get(), "Test stick [1]")
                 self.assertEqual(window.bindings["MenuRecenter"].key.get(), "")
                 window.bindings["LeftClick"].device.set("Test stick [1]")

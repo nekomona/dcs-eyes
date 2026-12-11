@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(DcsEyes VERSION 1.12.2 LANGUAGES CXX)
+project(DcsEyes VERSION 1.12.3 LANGUAGES CXX)
 set(DCS_EYES_LAYER_VERSION 36)
 
 if(NOT WIN32)
