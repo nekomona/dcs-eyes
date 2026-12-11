@@ -12,17 +12,17 @@
     "MenuOverrideJoystick": "none"
   },
   "Gaze": {
-    "SmoothMilliseconds": 35,
-    "OffsetX": -0.05,
+    "SmoothMilliseconds": 20,
+    "OffsetX": 0,
     "OffsetY": 0,
-    "ScaleX": 1.2,
-    "ScaleY": 1.3,
+    "ScaleX": 1.1,
+    "ScaleY": 1.25,
     "CockpitDepthCorrection": true,
     "ShowCockpitDepthInVr": false,
     "CockpitSnap": true,
     "CockpitSnapDegrees": 1.5,
-    "CockpitSnapGainX": 1.5,
-    "CockpitSnapGainY": 1.1428571428571428,
+    "CockpitSnapGainX": 1.51,
+    "CockpitSnapGainY": 1.13,
     "HeadDragGain": 1,
     "HeadScrollGain": 12,
     "ShowCockpitSnapInVr": false
