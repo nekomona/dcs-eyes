@@ -24,7 +24,7 @@ Under **Setup → Mouse controls**, assign a keyboard shortcut, a joystick butto
 - With DCS running in VR, select **Record stick**, then press the joystick button. You can also select the device and enter the button number directly.
 - **Clear** removes both inputs for that action. Select **Save changes** to apply a recording or clear a binding.
 
-Both mouse buttons work with gaze control off. In that mode, hold the left button and turn your head to drag the mouse. Hold the right button and turn right to scroll up or left to scroll down.
+Both mouse buttons work with gaze control off. In that mode, hold the left button and turn your head to drag the mouse. While the right button is held down, turning right adds wheel-up input and turning left adds wheel-down input.
 
 ## Calibrate in the headset
 
@@ -40,7 +40,11 @@ DCS Eyes saves a successful calibration automatically and shows **Calibrated** i
 
 Use **Advanced → Cockpit behavior** to change either switch, adjust the snap angle, or open **Manage aircraft maps**. You can import a cockpit JSON, export an installed aircraft module, or save a copy of an existing map.
 
-If the loadout dialog uses the wrong mapping, assign **Hold menu mapping** in **Advanced → Menu shortcuts** and hold that binding while using the dialog.
+### Use in-mission panels
+
+When DCS draws menus into the stereo projection, **Advanced → In-mission panels** has separate X and Y scales for pause, loadout, and F10. Increase a scale if the cursor falls short of the target along that axis. These values leave the main-menu and cockpit calibration in place.
+
+Under **Advanced → Menu shortcuts**, match **Open F10 map** and **Return to cockpit** to the corresponding DCS shortcuts (usually `F10` and `F1`). DCS Eyes follows those inputs to switch mapping. For loadout, the game hook follows dialog visibility when DCS exposes it. **Hold menu mapping** is available for a temporary switch.
 
 ## Reset settings
 
@@ -51,6 +55,7 @@ Open **Advanced → Configuration → Reset config** and confirm to clear bindin
 - **DCS is connected but the cursor is idle.** Check that eye tracking is on, **Use Mouse** is enabled, and the DCS window and headset are focused. Tap your gaze control binding and check **Diagnostics → Live status**.
 - **The cockpit controls do not snap.** Enter the cockpit and check the status in **Diagnostics**. In multiplayer, snapping depends on the server allowing ownship export. For unsupported aircraft, check your aircraft maps.
 - **You want to see what the plugin sees.** Use **Diagnostics → Headset overlays** and save. Cyan dots are available controls, the green ring is the selected control, and the magenta cross is the unsnapped aim. **Show depth in VR** adds a distance readout.
+- **An in-cockpit menu ignores head movement.** Enable **Show menu surfaces in VR** and save. The upper-right readout shows the layer counts submitted by DCS, the active mapping, and why each listed quad or cylinder was rejected or selected. Compare the counts with the panel closed and open. If both **Quad** and **Cylinder** stay at zero, DCS Eyes received no separate quad or cylinder for that panel.
 - **You need to share a log.** Choose **Diagnostics → Open log**. The diagnostic file includes UTC timestamps, the plugin version, and mission boundaries.
 
 ## Language

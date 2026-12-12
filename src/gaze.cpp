@@ -118,18 +118,26 @@ GazeView gaze_view(const XrFrameEndInfo& frame, bool menu_active) {
     return GazeView::menu;
 }
 
+std::array<float, 2> panel_scale(const GazeSettings& settings, GazeView view, MenuPanel panel) noexcept {
+    if (view == GazeView::cockpit || panel == MenuPanel::main) {
+        return {1.0f, 1.0f};
+    }
+    return settings.panel_scales[static_cast<std::size_t>(panel) - 1];
+}
+
 std::optional<CursorPosition> project_gaze(XrVector3f ray, AngularField field,
                                            const GazeSettings& settings, GazeView view,
-                                           bool clip_to_window) {
+                                           bool clip_to_window, MenuPanel panel) {
     if (ray.z >= 0 || field.width <= 0 || field.height <= 0) {
         return std::nullopt;
     }
     // DCS's 3D cursor responds at twice the measured menu gain.
     const float gain = gaze_view_gain(view);
+    const auto [panel_x, panel_y] = panel_scale(settings, view, panel);
     const float x = 0.5f + settings.offset_x +
-                    gain * settings.scale_x * std::atan2(ray.x, -ray.z) / field.width;
+                    gain * settings.scale_x * panel_x * std::atan2(ray.x, -ray.z) / field.width;
     const float y = 0.5f + settings.offset_y -
-                    gain * settings.scale_y * std::atan2(ray.y, -ray.z) / field.height;
+                    gain * settings.scale_y * panel_y * std::atan2(ray.y, -ray.z) / field.height;
     if (!std::isfinite(x) || !std::isfinite(y) ||
         (clip_to_window && (x < 0 || x > 1 || y < 0 || y > 1))) {
         return std::nullopt;

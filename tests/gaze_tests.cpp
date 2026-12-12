@@ -66,6 +66,25 @@ bool cockpit_projection() {
            close(target->y, default_center.y - 0.125f * factory_defaults::ScaleY);
 }
 
+bool independent_panel_scales() {
+    auto settings = neutral_projection;
+    settings.panel_scales = {{{2.0f, 1.5f}, {0.5f, 0.5f}, {1.0f, 2.0f}}};
+    const XrVector3f direction{std::tan(0.1f), std::tan(0.1f), -1.0f};
+    const AngularField field{1, 1};
+    const auto main = project_gaze(direction, field, settings, GazeView::menu);
+    const auto pause = project_gaze(direction, field, settings, GazeView::menu, true, MenuPanel::pause);
+    const auto loadout = project_gaze(direction, field, settings, GazeView::menu, true, MenuPanel::loadout);
+    const auto map = project_gaze(direction, field, settings, GazeView::menu, true, MenuPanel::map);
+    const auto cockpit = project_gaze(direction, field, settings, GazeView::cockpit, true, MenuPanel::pause);
+    const auto center = project_gaze({0, 0, -1}, field, settings, GazeView::menu, true, MenuPanel::pause);
+    return main && close(main->x, 0.6f) && close(main->y, 0.4f) &&
+           pause && close(pause->x, 0.7f) && close(pause->y, 0.35f) &&
+           loadout && close(loadout->x, 0.55f) && close(loadout->y, 0.45f) &&
+           map && close(map->x, 0.6f) && close(map->y, 0.3f) &&
+           cockpit && close(cockpit->x, 0.55f) && close(cockpit->y, 0.45f) &&
+           center && close(center->x, 0.5f) && close(center->y, 0.5f);
+}
+
 bool metric_cockpit_projection() {
     std::array<XrView, 2> eyes{{{XR_TYPE_VIEW}, {XR_TYPE_VIEW}}};
     eyes[0].pose = {{0, 0, 0, 1}, {-0.03f, 0, 0}};
@@ -239,6 +258,10 @@ int main() {
     }
     if (!menu_heading_follows_recenter()) {
         std::cerr << "Menu heading drifted across head movement or recentering\n";
+        return 1;
+    }
+    if (!independent_panel_scales()) {
+        std::cerr << "In-mission panel tuning affected the main menu or cockpit mapping\n";
         return 1;
     }
     if (!invalid_tracking()) {

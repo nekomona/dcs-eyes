@@ -8,7 +8,7 @@ import sys
 
 
 DEFAULTS_NAME = "dcs-eyes-defaults.json"
-GAZE_FLAGS = {"CockpitDepthCorrection", "ShowCockpitDepthInVr", "CockpitSnap", "ShowCockpitSnapInVr"}
+GAZE_FLAGS = {"CockpitDepthCorrection", "ShowCockpitDepthInVr", "CockpitSnap", "ShowCockpitSnapInVr", "ShowMenuSurfacesInVr"}
 
 
 def defaults_path():

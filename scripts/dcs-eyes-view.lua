@@ -21,18 +21,23 @@ local function load_native(name)
 end
 
 local show_menu = load_native("dcs_eyes_show_menu")
+local show_pause = load_native("dcs_eyes_show_pause") or show_menu
 local show_cockpit = load_native("dcs_eyes_show_cockpit")
 local show_loadout = load_native("dcs_eyes_show_loadout")
 local hide_loadout = load_native("dcs_eyes_hide_loadout")
 local mission_start = load_native("dcs_eyes_mission_start")
 local mission_stop = load_native("dcs_eyes_mission_stop")
+local reset_panel_shortcut = load_native("dcs_eyes_reset_panel_shortcut")
 if not show_menu or not show_cockpit then
     return
 end
 
 local callbacks = {}
 local simulation_running = false
+local mission_running = false
 local loadout_visible = false
+local loadout_dialog
+local loadout_lookup_delay = 0
 local cached_aircraft
 local cached_catalog
 local argument_ids
@@ -165,36 +170,79 @@ local function sample_view(generation, ownship)
     return table.concat(fields, "\t")
 end
 
-local function is_loadout_visible()
-    -- Inspect the already-loaded game dialog when this DCS build exposes it to hooks.
-    local loaded = package.loaded or {}
-    local dialog = MissionResourcesDialog or loaded.MissionResourcesDialog or loaded["UI.MissionResourcesDialog"]
-    if type(dialog) ~= "table" then
-        return false
+local function read_visibility(widget)
+    if type(widget) ~= "table" and type(widget) ~= "userdata" then
+        return nil
     end
-    local visible = dialog.isVisible or dialog.getVisible
-    if type(visible) == "function" then
-        return visible(dialog) == true
+    local ok, result = pcall(function()
+        local visible = widget.isVisible or widget.getVisible
+        if type(visible) == "function" then
+            return visible(widget)
+        end
+    end)
+    if ok and type(result) == "boolean" then
+        return result
     end
-    local window = dialog.window
-    if not window and debug and type(debug.getupvalue) == "function" and type(dialog.show) == "function" then
-        for index = 1, 16 do
-            local name, value = debug.getupvalue(dialog.show, index)
-            if not name then
-                break
+end
+
+local function closed_over_visibility(fn, depth)
+    if not debug or type(debug.getupvalue) ~= "function" or type(fn) ~= "function" then
+        return nil
+    end
+    for index = 1, 16 do
+        local name, value = debug.getupvalue(fn, index)
+        if not name then
+            break
+        end
+        if name:lower():match("^window_?$") or name:lower():match("^dialog_?$") then
+            local visible = read_visibility(value)
+            if visible ~= nil then
+                return visible
             end
-            if name == "window" then
-                window = value
-                break
+        elseif depth > 0 and type(value) == "function" then
+            local visible = closed_over_visibility(value, depth - 1)
+            if visible ~= nil then
+                return visible
             end
         end
     end
-    visible = window and (window.isVisible or window.getVisible)
-    return type(visible) == "function" and visible(window) == true
+end
+
+local function is_loadout_visible()
+    -- Only inspect DCS's own loaded widgets. Requiring the module could instantiate another dialog.
+    local dialog = MissionResourcesDialog or loadout_dialog
+    if type(dialog) ~= "table" then
+        if loadout_lookup_delay > 0 then
+            loadout_lookup_delay = loadout_lookup_delay - 1
+            return nil
+        end
+        loadout_lookup_delay = 59
+        for name, value in pairs(package.loaded or {}) do
+            if type(name) == "string" and type(value) == "table" then
+                local leaf = name:gsub("%.lua$", ""):match("[^./\\]+$")
+                if leaf and leaf:lower() == "missionresourcesdialog" then
+                    dialog = value
+                    break
+                end
+            end
+        end
+    end
+    if type(dialog) ~= "table" then
+        return nil
+    end
+    loadout_dialog = dialog
+    local visible = read_visibility(dialog)
+    if visible == nil then
+        visible = read_visibility(dialog.window or dialog.window_ or dialog.dialog)
+    end
+    if visible == nil then
+        visible = closed_over_visibility(dialog.show, 1)
+    end
+    return visible
 end
 
 local function update_loadout(visible)
-    if show_loadout and hide_loadout and visible ~= loadout_visible then
+    if show_loadout and hide_loadout and type(visible) == "boolean" and visible ~= loadout_visible then
         local ok = pcall(visible and show_loadout or hide_loadout)
         if ok then
             loadout_visible = visible
@@ -203,12 +251,14 @@ local function update_loadout(visible)
 end
 
 function callbacks.onSimulationFrame()
+    if mission_running and show_loadout and hide_loadout then
+        local ok, visible = pcall(is_loadout_visible)
+        if ok then
+            update_loadout(visible)
+        end
+    end
     if not simulation_running then
         return
-    end
-    if show_loadout and hide_loadout then
-        local ok, visible = pcall(is_loadout_visible)
-        update_loadout(ok and visible)
     end
     if not can_sample then
         return
@@ -236,6 +286,7 @@ if can_sample then
             local ok, local_id = pcall(net.get_my_player_id)
             if ok and type(local_id) == "number" and player_id == local_id then
                 reset_view()
+                if reset_panel_shortcut then pcall(reset_panel_shortcut) end
             end
         end
     end
@@ -245,14 +296,18 @@ if can_sample then
             local ok, local_id = pcall(net.get_my_player_id)
             if ok and player_id == local_id then
                 reset_view()
+                if reset_panel_shortcut then pcall(reset_panel_shortcut) end
             end
         end
     end
 end
 
 function callbacks.onMissionLoadBegin()
+    mission_running = false
     simulation_running = false
     update_loadout(false)
+    loadout_dialog = nil
+    loadout_lookup_delay = 0
     reset_view()
     pcall(show_menu)
 end
@@ -261,13 +316,14 @@ function callbacks.onSimulationStart()
     if mission_start then
         pcall(mission_start)
     end
+    mission_running = true
     simulation_running = false
     update_loadout(false)
     reset_view()
     if type(DCS.getPause) == "function" then
         local ok, paused = pcall(DCS.getPause)
         if ok and paused then
-            pcall(show_menu)
+            pcall(show_pause)
             return
         end
     end
@@ -277,9 +333,8 @@ end
 
 function callbacks.onSimulationPause()
     simulation_running = false
-    update_loadout(false)
     reset_view()
-    pcall(show_menu)
+    pcall(show_pause)
 end
 
 function callbacks.onSimulationResume()
@@ -292,8 +347,10 @@ function callbacks.onSimulationStop()
     if mission_stop then
         pcall(mission_stop)
     end
+    mission_running = false
     simulation_running = false
     update_loadout(false)
+    loadout_dialog = nil
     reset_view()
     pcall(show_menu)
 end

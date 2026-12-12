@@ -9,8 +9,9 @@ The layout follows the reverse-engineered "EDM Specification" of the Blender_ioE
 that current DCS versions ship: vectors and quaternions of animation nodes are doubles, and the
 two type indexes after the lookup table are empty. How the parts of an animation node combine is
 not written down anywhere; the order used here (see Animation.local_matrix) was found by testing
-the candidates on the cockpit models of the F/A-18C, JF-17 and TF-51D, where the place of many
-controls is known. Anything unknown stops the reader with an error that names the place.
+the candidates against the meshes of the cockpit models of the F/A-18C, F-16C, JF-17, Su-25T and
+TF-51D: with this order every bat, lever and needle stands square to the axis it turns about.
+Anything unknown stops the reader with an error that names the place.
 """
 import math
 import struct
@@ -96,24 +97,27 @@ def _key_value(keys, frame):
 class Animation:
     """What moves a node: a base transform, and key frames of draw arguments.
 
-    The file gives the base as a matrix, a pivot point, two quaternions and a scale, in the order
-    they apply: the node matrix, the translation of the pivot, then the first quaternion, the
-    animated rotation and the second quaternion, and the scale. The key translations lie in the
-    frame of the pivot, before all rotations."""
+    The file gives the base as a matrix, a pivot point, two quaternions and a scale. They apply
+    as: the node matrix, the translation of the pivot, the key translations, the first quaternion
+    (tf_Quat1), the animated rotation and the scale. The second quaternion (tf_Quat2) is read but
+    not applied: with it, the switches of the F-16C and about half of the moving parts of the
+    other cockpits stand tilted by up to 44 degrees; without it they all stand square to the
+    axis they turn about. The key translations lie in the frame of the pivot, before all
+    rotations."""
 
     def __init__(self, reader=None):
         if reader is not None:
             self._read_transform(reader)
         else:                              # a node that only switches the visibility
             self.matrix, self.pivot, self.scale = _identity(), (0.0, 0.0, 0.0), (1.0, 1.0, 1.0)
-            self.base_rotation, self.part_rotation = (0.0, 0.0, 0.0, 1.0), (0.0, 0.0, 0.0, 1.0)
+            self.base_rotation, self.second_quaternion = (0.0, 0.0, 0.0, 1.0), (0.0, 0.0, 0.0, 1.0)
         self.channels = []                  # (kind, argument, keys) with keys [(frame, value)]
 
     def _read_transform(self, reader):
         self.matrix = reader.f64x(16)       # tf_Matrix
         self.pivot = reader.f64x(3)         # tf_Position, in the frame of the parent node
         self.base_rotation = reader.f64x(4)     # tf_Quat1: the frame the keys act in
-        self.part_rotation = reader.f64x(4)     # tf_Quat2: how the part sits in that frame
+        self.second_quaternion = reader.f64x(4)  # tf_Quat2: kept from the file, not applied
         self.scale = reader.f64x(3)         # tf_Scale
 
     def _read_channels(self, reader):
@@ -175,7 +179,6 @@ class Animation:
         for kind, argument, keys in self.channels:
             if kind == "rotation":
                 matrix = _multiply(matrix, _rotation(_key_value(keys, values.get(argument, 0.0))))
-        matrix = _multiply(matrix, _rotation(self.part_rotation))
         for kind, argument, keys in self.channels:
             if kind == "scale":
                 matrix = _multiply(matrix, _scaling(_key_value(keys, values.get(argument, 0.0))))

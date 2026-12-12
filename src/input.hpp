@@ -55,6 +55,8 @@ private:
     std::unique_ptr<State> state_;
 };
 
+enum class PanelShortcut { map, cockpit };
+
 class Input {
 public:
     explicit Input(const IniDocument& config,
@@ -72,6 +74,7 @@ public:
     bool menu_recenter_held() const noexcept;
     bool take_calibration_request() noexcept;
     bool take_menu_recenter_request() noexcept;
+    std::optional<PanelShortcut> take_panel_shortcut() noexcept;
     void reload(const IniDocument& config);
     void update(bool allow_input, std::optional<CursorPosition> target, bool calibrating = false,
                 std::optional<HeadMouseSample> head_mouse = std::nullopt);

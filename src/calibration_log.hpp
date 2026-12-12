@@ -19,6 +19,7 @@ struct CalibrationProjectionContext {
     std::optional<MenuSurface> menu_surface;
     std::optional<XrQuaternionf> head_in_menu_reference;
     std::optional<XrVector3f> gaze_origin_in_view;
+    MenuPanel panel{MenuPanel::main};
 };
 
 struct CalibrationLogPoint {

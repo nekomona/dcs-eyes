@@ -11,6 +11,8 @@ struct ID3D11Device;
 
 namespace dcs_eyes {
 
+struct MenuSurfaceDebug;
+
 // Maps a VIEW ray to the guide texture, with U rightward and V downward.
 std::array<float, 2> calibration_guide_uv(float yaw, float pitch) noexcept;
 
@@ -58,6 +60,22 @@ public:
     bool failed() const noexcept;
 
     // Serialize with draw and call before destroying the XR session and VIEW space.
+    void reset() noexcept;
+
+private:
+    class State;
+    std::unique_ptr<State> state_;
+};
+
+class MenuSurfaceDebugOverlay {
+public:
+    MenuSurfaceDebugOverlay() noexcept;
+    ~MenuSurfaceDebugOverlay();
+
+    bool initialize(XrInstance instance, XrSession session, XrSpace view,
+                    PFN_xrGetInstanceProcAddr next, ID3D11Device* device) noexcept;
+    const XrCompositionLayerQuad* draw(const MenuSurfaceDebug& debug) noexcept;
+    bool failed() const noexcept;
     void reset() noexcept;
 
 private:

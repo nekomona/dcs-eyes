@@ -36,6 +36,8 @@ ACTIONS = (
     ("Right click", "RightClick"),
     ("Recenter VR menus", "MenuRecenter"),
     ("Hold menu mapping", "MenuOverride"),
+    ("Open F10 map", "MapView"),
+    ("Return to cockpit", "CockpitView"),
 )
 SETUP_ACTIONS = ACTIONS[:4]
 GAZE_FIELDS = (
@@ -49,6 +51,14 @@ GAZE_FIELDS = (
     ("Head drag gain", "HeadDragGain", 0.01, 10.0),
     ("Head scroll gain", "HeadScrollGain", 0.01, 120.0),
 )
+PANEL_FIELDS = (
+    ("Pause menu X scale", "PauseMenuScaleX", 0.1, 10.0),
+    ("Pause menu Y scale", "PauseMenuScaleY", 0.1, 10.0),
+    ("Loadout X scale", "LoadoutMenuScaleX", 0.1, 10.0),
+    ("Loadout Y scale", "LoadoutMenuScaleY", 0.1, 10.0),
+    ("F10 map X scale", "MapMenuScaleX", 0.1, 10.0),
+    ("F10 map Y scale", "MapMenuScaleY", 0.1, 10.0),
+)
 CALIBRATION_SECTION = "Calibration"
 LEGACY_CALIBRATION = "dcs-eyes-calibration.ini"
 CALIBRATION_FIELDS = (
@@ -61,6 +71,7 @@ CALIBRATION_FIELDS = (
 CALIBRATION_KEYS = {"version"} | {key.casefold() for _, key, *_ in CALIBRATION_FIELDS}
 COCKPIT_DEPTH_SETTING = ("Gaze", "CockpitDepthCorrection")
 SHOW_COCKPIT_DEPTH_SETTING = ("Gaze", "ShowCockpitDepthInVr")
+SHOW_MENU_SURFACES_SETTING = ("Gaze", "ShowMenuSurfacesInVr")
 COCKPIT_SNAP_SETTING = ("Gaze", "CockpitSnap")
 COCKPIT_SNAP_DEGREES_SETTING = ("Gaze", "CockpitSnapDegrees")
 SHOW_COCKPIT_SNAP_SETTING = ("Gaze", "ShowCockpitSnapInVr")
@@ -74,17 +85,17 @@ GUID = r"\{[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}\}"
 DEVICE_LOG = re.compile(rf"^DirectInput joystick (\d+) ({GUID}) (.+)$", re.IGNORECASE)
 LAYER_LOG_PREFIX = re.compile(r"^\[[^\]]+\] \[DCS Eyes [^\]]+\] ")
 NAMED_KEYS = set(
-    "INSERT DELETE HOME END PAGEUP PAGEDOWN SPACE TAB ENTER BACKSPACE ESCAPE "
+    "INSERT DELETE HOME END PAGEUP PAGEDOWN SPACE TAB ENTER BACKSPACE ESCAPE APOSTROPHE "
     "LEFT RIGHT UP DOWN LSHIFT RSHIFT LCTRL RCTRL LALT RALT".split()
 )
-MODIFIERS = {"CTRL", "ALT", "SHIFT", "WIN", "LWIN", "RWIN"}
+MODIFIERS = {"CTRL", "ALT", "LALT", "RALT", "SHIFT", "WIN", "LWIN", "RWIN"}
 MODIFIER_KEYSYMS = {
     "Shift_L": "LShift", "Shift_R": "RShift", "Control_L": "LCtrl", "Control_R": "RCtrl",
     "Alt_L": "LAlt", "Alt_R": "RAlt", "Meta_L": "LAlt", "Meta_R": "RAlt",
 }
 MODIFIER_CODES = {0x10, 0x11, 0x12, 0x5B, 0x5C, *range(0xA0, 0xA6)}
 SHORTCUT_KEYS = {
-    0x08: "Backspace", 0x09: "Tab", 0x0D: "Enter", 0x1B: "Escape", 0x20: "Space",
+    0x08: "Backspace", 0x09: "Tab", 0x0D: "Enter", 0x1B: "Escape", 0x20: "Space", 0xDE: "Apostrophe",
     0x21: "PageUp", 0x22: "PageDown", 0x23: "End", 0x24: "Home", 0x25: "Left",
     0x26: "Up", 0x27: "Right", 0x28: "Down", 0x2D: "Insert", 0x2E: "Delete",
 }
@@ -296,7 +307,7 @@ def validate_keyboard(text):
         return "none"
     *modifiers, key = value.upper().split("+")
     if any(modifier not in MODIFIERS for modifier in modifiers) or len(set(modifiers)) != len(modifiers):
-        raise ValueError("Use Ctrl, Alt, Shift, Win, LWin, or RWin once per modifier.")
+        raise ValueError("Use Ctrl, Alt, LAlt, RAlt, Shift, Win, LWin, or RWin once per modifier.")
     if key in NAMED_KEYS or re.fullmatch(r"[A-Z0-9]|NUMPAD[0-9]", key):
         return value
     if re.fullmatch(r"F[0-9]+", key) and 1 <= int(key[1:]) <= 24:
@@ -521,7 +532,7 @@ class Sample:
         devices = tuple(device for item in fields.get("devices", ()) if (device := Device.decode(item)) is not None)
         view = fields.get("view")
         menu_mapping = fields.get("menu_mapping")
-        if menu_mapping not in ("surface", "projection", "legacy", "loadout"):
+        if menu_mapping not in ("surface", "projection", "legacy", "pause", "loadout", "map"):
             menu_mapping = None
         depth_state = fields.get("depth_state")
         if depth_state not in ("off", "menu", "waiting", "unavailable", "active"):
@@ -894,6 +905,7 @@ class SettingsWindow:
         self.calibration_summary = tk.StringVar()
         self.cockpit_depth_correction = tk.BooleanVar(value=setting_enabled(DEFAULTS[COCKPIT_DEPTH_SETTING]))
         self.show_depth_in_vr = tk.BooleanVar(value=setting_enabled(DEFAULTS[SHOW_COCKPIT_DEPTH_SETTING]))
+        self.show_menu_surfaces_in_vr = tk.BooleanVar(value=setting_enabled(DEFAULTS[SHOW_MENU_SURFACES_SETTING]))
         self.cockpit_snap = tk.BooleanVar(value=setting_enabled(DEFAULTS[COCKPIT_SNAP_SETTING]))
         self.cockpit_snap_degrees = tk.StringVar(value=DEFAULTS[COCKPIT_SNAP_DEGREES_SETTING])
         self.show_cockpit_snap = tk.BooleanVar(value=setting_enabled(DEFAULTS[SHOW_COCKPIT_SNAP_SETTING]))
@@ -1201,6 +1213,15 @@ class SettingsWindow:
     def build_advanced(self, page):
         menu = self.section(page, "Menu shortcuts")
         self.build_bindings(menu, ACTIONS[4:])
+        ttk.Label(menu, text=self.tr("Match your DCS shortcuts for the F10 map and return to cockpit."),
+                  style="Muted.Card.TLabel", wraplength=590).pack(anchor="w", pady=(4, 0))
+
+        panels = self.section(page, "In-mission panels")
+        fields = ttk.Frame(panels, style="Card.TFrame")
+        fields.pack(fill="x")
+        for row, (label, key, low, high) in enumerate(PANEL_FIELDS):
+            value = self.gaze[key] = tk.StringVar(value=DEFAULTS["Gaze", key])
+            self.add_numeric_field(fields, row, label, value, self.tr("{low:g} to {high:g}", low=low, high=high))
 
         tuning = self.section(page, "Pointer tuning")
         fields = ttk.Frame(tuning, style="Card.TFrame")
@@ -1264,6 +1285,8 @@ class SettingsWindow:
         ttk.Checkbutton(options, text=self.tr("Show depth in VR"), variable=self.show_depth_in_vr,
                         style="Card.TCheckbutton").pack(side="left", padx=(0, 20))
         ttk.Checkbutton(options, text=self.tr("Show snapping points in VR"), variable=self.show_cockpit_snap,
+                        style="Card.TCheckbutton").pack(side="left", padx=(0, 20))
+        ttk.Checkbutton(options, text=self.tr("Show menu surfaces in VR"), variable=self.show_menu_surfaces_in_vr,
                         style="Card.TCheckbutton").pack(side="left")
 
         charts = ttk.Frame(page)
@@ -1778,6 +1801,7 @@ class SettingsWindow:
             value.set(values["Gaze", key])
         self.cockpit_depth_correction.set(setting_enabled(values[COCKPIT_DEPTH_SETTING]))
         self.show_depth_in_vr.set(setting_enabled(values[SHOW_COCKPIT_DEPTH_SETTING]))
+        self.show_menu_surfaces_in_vr.set(setting_enabled(values[SHOW_MENU_SURFACES_SETTING]))
         self.cockpit_snap.set(setting_enabled(values[COCKPIT_SNAP_SETTING]))
         self.cockpit_snap_degrees.set(values[COCKPIT_SNAP_DEGREES_SETTING])
         self.show_cockpit_snap.set(setting_enabled(values[SHOW_COCKPIT_SNAP_SETTING]))
@@ -1797,6 +1821,7 @@ class SettingsWindow:
         values.update({("Gaze", key): value.get() for key, value in self.gaze.items()})
         values[COCKPIT_DEPTH_SETTING] = self.cockpit_depth_correction.get()
         values[SHOW_COCKPIT_DEPTH_SETTING] = self.show_depth_in_vr.get()
+        values[SHOW_MENU_SURFACES_SETTING] = self.show_menu_surfaces_in_vr.get()
         values[COCKPIT_SNAP_SETTING] = self.cockpit_snap.get()
         values[COCKPIT_SNAP_DEGREES_SETTING] = self.cockpit_snap_degrees.get()
         values[SHOW_COCKPIT_SNAP_SETTING] = self.show_cockpit_snap.get()
@@ -1825,11 +1850,12 @@ class SettingsWindow:
                                    if device_key.casefold() in (item.guid.casefold(), item.index)), None)
                     if device is not None and device.buttons and int(button) > device.buttons:
                         raise ValueError(self.tr("{device} reports {count} buttons.", device=device.name, count=device.buttons))
-            for label, field, low, high in GAZE_FIELDS:
+            for label, field, low, high in (*GAZE_FIELDS, *PANEL_FIELDS):
                 key = "Gaze", field
                 values[key] = validate_gaze(raw[key], low, high, self.tr)
             values[COCKPIT_DEPTH_SETTING] = "1" if raw[COCKPIT_DEPTH_SETTING] else "0"
             values[SHOW_COCKPIT_DEPTH_SETTING] = "1" if raw[SHOW_COCKPIT_DEPTH_SETTING] else "0"
+            values[SHOW_MENU_SURFACES_SETTING] = "1" if raw[SHOW_MENU_SURFACES_SETTING] else "0"
             values[COCKPIT_SNAP_SETTING] = "1" if raw[COCKPIT_SNAP_SETTING] else "0"
             values[SHOW_COCKPIT_SNAP_SETTING] = "1" if raw[SHOW_COCKPIT_SNAP_SETTING] else "0"
             label = "Snap angle"
@@ -1954,7 +1980,8 @@ class SettingsWindow:
         view_labels = {"menu": "Menu mapping · Yaw and pitch in OpenXR tracking space",
                        "cockpit": "Cockpit mapping · Yaw and pitch in the headset view"}
         menu_labels = {"surface": "Menu surface mapping", "projection": "Menu projection mapping",
-                       "legacy": "Menu angular fallback", "loadout": "Loadout · Menu angular mapping"}
+                       "legacy": "Menu angular fallback", "pause": "Pause menu · Angular mapping",
+                       "loadout": "Loadout · Menu angular mapping", "map": "F10 map · Angular mapping"}
         view_message = view_labels.get(sample.view, "Gaze reference unavailable")
         self.view_status.set(tr(menu_labels.get(sample.menu_mapping, view_message)))
         depth_labels = {"off": "Stereo depth is off.",

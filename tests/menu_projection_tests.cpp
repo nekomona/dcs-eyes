@@ -222,6 +222,35 @@ bool unrelated_stereo_layers() {
     return !merge_menu_stereo_pair(left, cylinder);
 }
 
+bool menu_layer_inventory() {
+    const auto quad = make_quad();
+    const auto cylinder = make_cylinder();
+    XrCompositionLayerBaseHeader projection{};
+    projection.type = XR_TYPE_COMPOSITION_LAYER_PROJECTION;
+    XrCompositionLayerBaseHeader other{};
+    other.type = XR_TYPE_COMPOSITION_LAYER_CUBE_KHR;
+    const auto* q = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&quad);
+    const auto* c = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&cylinder);
+    const XrCompositionLayerBaseHeader* layers[]{&projection, q, q, q, q, q, q, &other, c};
+    XrFrameEndInfo frame{};
+    frame.layers = layers;
+    frame.layerCount = 1;
+    const auto projection_only = inspect_menu_layers(frame);
+    if (projection_only.projection_count != 1 || projection_only.quad_count || projection_only.cylinder_count ||
+        projection_only.row_count) {
+        return false;
+    }
+    frame.layerCount = static_cast<uint32_t>(std::size(layers));
+    auto mixed = inspect_menu_layers(frame);
+    mixed.set_status(8, MenuLayerStatus::selected);
+    mixed.set_status(1, MenuLayerStatus::behind_scene); // The lowest quad is counted even though it is omitted.
+    return mixed.projection_count == 1 && mixed.quad_count == 6 && mixed.cylinder_count == 1 && mixed.other_count == 1 &&
+           mixed.row_count == mixed.rows.size() && mixed.rows.front().index == 8 && mixed.rows.back().index == 2 &&
+           mixed.rows.front().type == XR_TYPE_COMPOSITION_LAYER_CYLINDER_KHR &&
+           mixed.rows.front().width == 1440 && mixed.rows.front().height == 900 &&
+           mixed.rows.front().status == MenuLayerStatus::selected && mixed.rows.back().status == MenuLayerStatus::waiting;
+}
+
 } // namespace
 
 int main() {
@@ -243,6 +272,10 @@ int main() {
     }
     if (!unrelated_stereo_layers()) {
         std::cerr << "Unrelated composition layers were merged into a stereo menu surface\n";
+        return 1;
+    }
+    if (!menu_layer_inventory()) {
+        std::cerr << "Menu diagnostics miscounted or mislabeled submitted layers\n";
         return 1;
     }
 }

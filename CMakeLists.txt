@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.24)
-project(DcsEyes VERSION 1.12.4 LANGUAGES CXX)
-set(DCS_EYES_LAYER_VERSION 37)
+project(DcsEyes VERSION 1.12.8 LANGUAGES CXX)
+set(DCS_EYES_LAYER_VERSION 41)
 
 if(NOT WIN32)
     message(FATAL_ERROR "DCS Eyes requires Windows.")
@@ -37,7 +37,7 @@ include_directories("${CMAKE_CURRENT_BINARY_DIR}/generated")
 
 set(cockpit_data_directory "${CMAKE_CURRENT_SOURCE_DIR}/cockpit-positions/data")
 set(cockpit_defaults "${CMAKE_CURRENT_BINARY_DIR}/cockpits-defaults")
-foreach(module FA-18C JF-17 TF-51D)
+foreach(module F-16C FA-18C JF-17 TF-51D)
     configure_file("${cockpit_data_directory}/${module}/controls.json" "${cockpit_defaults}/${module}.json" COPYONLY)
 endforeach()
 set(jsoncpp_source "${openxr_headers_SOURCE_DIR}/src/external/jsoncpp")

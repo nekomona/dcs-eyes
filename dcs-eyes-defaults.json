@@ -9,7 +9,11 @@
     "LeftClickJoystick": "none",
     "RightClickJoystick": "none",
     "MenuRecenterJoystick": "none",
-    "MenuOverrideJoystick": "none"
+    "MenuOverrideJoystick": "none",
+    "MapViewKey": "none",
+    "MapViewJoystick": "none",
+    "CockpitViewKey": "none",
+    "CockpitViewJoystick": "none"
   },
   "Gaze": {
     "SmoothMilliseconds": 20,
@@ -19,6 +23,13 @@
     "ScaleY": 1.25,
     "CockpitDepthCorrection": true,
     "ShowCockpitDepthInVr": false,
+    "ShowMenuSurfacesInVr": false,
+    "PauseMenuScaleX": 1,
+    "PauseMenuScaleY": 1,
+    "LoadoutMenuScaleX": 1,
+    "LoadoutMenuScaleY": 1,
+    "MapMenuScaleX": 1,
+    "MapMenuScaleY": 1,
     "CockpitSnap": true,
     "CockpitSnapDegrees": 1.5,
     "CockpitSnapGainX": 1.51,

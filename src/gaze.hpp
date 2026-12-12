@@ -3,11 +3,14 @@
 #include "dcs_eyes_defaults.hpp"
 #include "input.hpp"
 
+#include <array>
 #include <openxr/openxr.h>
 #include <optional>
 #include <span>
 
 namespace dcs_eyes {
+
+enum class MenuPanel { main, pause, loadout, map };
 
 struct GazeSettings {
     float smooth_milliseconds{factory_defaults::SmoothMilliseconds};
@@ -24,6 +27,12 @@ struct GazeSettings {
     float cockpit_snap_gain_y{factory_defaults::CockpitSnapGainY};
     float head_drag_gain{factory_defaults::HeadDragGain};
     float head_scroll_gain{factory_defaults::HeadScrollGain}; // Wheel notches per radian of yaw.
+    bool show_menu_surfaces_in_vr{factory_defaults::ShowMenuSurfacesInVr};
+    std::array<std::array<float, 2>, 3> panel_scales{{
+        {factory_defaults::PauseMenuScaleX, factory_defaults::PauseMenuScaleY},
+        {factory_defaults::LoadoutMenuScaleX, factory_defaults::LoadoutMenuScaleY},
+        {factory_defaults::MapMenuScaleX, factory_defaults::MapMenuScaleY},
+    }};
 };
 
 enum class GazeView { menu, cockpit };
@@ -46,9 +55,10 @@ std::optional<XrVector3f> physical_gaze_direction(XrVector3f angular_direction, 
                                                   bool calibrated) noexcept;
 std::optional<AngularField> angular_field(std::span<const XrView> peripheral_views);
 GazeView gaze_view(const XrFrameEndInfo& frame, bool menu_active);
+std::array<float, 2> panel_scale(const GazeSettings& settings, GazeView view, MenuPanel panel) noexcept;
 std::optional<CursorPosition> project_gaze(XrVector3f direction, AngularField field,
                                            const GazeSettings& settings, GazeView view,
-                                           bool clip_to_window = true);
+                                           bool clip_to_window = true, MenuPanel panel = MenuPanel::main);
 // Project a metric point to an eye's image, with texture Y pointing down.
 std::optional<CursorPosition> project_view_point(XrVector3f point, const XrView& view) noexcept;
 std::optional<CursorPosition> project_cockpit_point(XrVector3f point, std::span<const XrView> peripheral_views,

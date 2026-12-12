@@ -100,6 +100,24 @@ bool banked_aircraft_and_moved_head() {
     return at(find_point(points, "pnt_49"), {-0.6116f, -0.4641f, 0.3938f});
 }
 
+bool bundled_f16_animated_control() {
+    const auto model = find_cockpit("F-16C_50");
+    if (!model || find_cockpit("F-16C") != model) {
+        return false;
+    }
+    auto sample = level_hornet();
+    sample.aircraft = "F-16C_50";
+    sample.aircraft_position = {};
+    sample.camera_position = {3.309, 0.896, 0.0};
+    sample.arguments = {{109, 0.0f}};
+    const auto rest = build_cockpit_points(sample);
+    sample.arguments.front().second = 1.0f;
+    const auto moved = build_cockpit_points(sample);
+    constexpr auto pitch_switch = "PTR-CLCP-TMB-PITCH-109";
+    return at(find_point(rest, pitch_switch), {-0.278f, -0.4741f, -0.5841f}) &&
+           at(find_point(moved, pitch_switch), {-0.278f, -0.4685f, -0.5864f});
+}
+
 bool jf17_without_draw_arguments() {
     auto sample = level_hornet();
     sample.aircraft = "JF-17";
@@ -866,13 +884,13 @@ bool animated_and_hidden_controls() {
     sample.arguments = {{226, 0.125f}, {228, 0.45f}, {7, 1.0f}, {71, 0.0f}, {74, 0.0f}, {475, 0.0f}};
     points = build_cockpit_points(sample);
     if (!at(find_point(points, "pnt_07"), {0.0696f, -0.2577f, -0.5171f}) ||
-        !at(find_point(points, "pnt_226"), {-0.3392f, -0.632475f, -0.57285f}) ||
+        !at(find_point(points, "pnt_226"), {-0.334625f, -0.657075f, -0.556475f}) ||
         find_point(points, "pnt_475")) {
         return false;
     }
     sample.arguments.emplace_back(575, 0.5f);
     points = build_cockpit_points(sample);
-    if (!at(find_point(points, "pnt_475"), {-0.0461f, -0.5483f, -0.4828f})) {
+    if (!at(find_point(points, "pnt_475"), {-0.0451f, -0.5484f, -0.4512f})) {
         return false;
     }
     sample.arguments.back().second = 0.51f;
@@ -972,6 +990,10 @@ int main() {
     }
     if (!banked_aircraft_and_moved_head()) {
         std::cerr << "Cockpit projection with an inclined aircraft and translated, rotated head failed\n";
+        return 1;
+    }
+    if (!bundled_f16_animated_control()) {
+        std::cerr << "Bundled F-16C map failed to resolve an animated cockpit control\n";
         return 1;
     }
     if (!jf17_without_draw_arguments()) {

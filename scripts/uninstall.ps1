@@ -68,7 +68,7 @@ if (Test-DcsEyesPrivateJunction $loaderAlias $installDirectory) {
 [IO.File]::Delete((Join-Path $installDirectory 'dcs-eyes.ico'))
 [IO.File]::Delete($helper)
 [IO.File]::Delete((Join-Path $installDirectory 'JsonCpp-LICENSE.txt'))
-foreach ($name in @('FA-18C.json', 'JF-17.json', 'TF-51D.json')) {
+foreach ($name in @('F-16C.json', 'FA-18C.json', 'JF-17.json', 'TF-51D.json')) {
     $path = [IO.Path]::Combine($installDirectory, 'cockpits-defaults', $name)
     if ([IO.File]::Exists($path)) {
         [IO.File]::Delete($path)

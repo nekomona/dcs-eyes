@@ -81,7 +81,7 @@ Press either mouse binding to send a mouse-button down event. The button stays d
 
 With gaze off, hold the physical left mouse button or its configured binding and turn your headset in the direction you want to drag. Dragging starts at the current cursor position. **Head drag gain** scales movement on both axes and defaults to 1.
 
-With gaze off, hold the right mouse binding or physical RMB to scroll. Turn right for wheel up and left for wheel down. Use the configured right mouse binding for wheel-only input. **Head scroll gain** defaults to 12 wheel notches per radian. The settings keys are `HeadDragGain` and `HeadScrollGain` under `[Gaze]`.
+With gaze off, hold the right mouse binding or physical RMB and turn right for wheel up or left for wheel down. The right mouse binding sends the normal button press and release while head movement adds wheel input. **Head scroll gain** defaults to 12 wheel notches per radian. The settings keys are `HeadDragGain` and `HeadScrollGain` under `[Gaze]`.
 
 When DCS submits a separate 2D menu canvas, the layer intersects the gaze ray with its actual position and shape. This works with a shared canvas or matching left and right eye layers. In a mixed frame, a hit on a menu canvas above the cockpit uses the canvas coordinates and depth. Gaze outside those canvases uses cockpit mapping. The DCS pause hook selects menu mapping and uses the angular fallback when no separate canvas is available. [OpenXR frame layers](https://registry.khronos.org/OpenXR/specs/1.1/man/html/XrFrameEndInfo.html)
 
@@ -109,7 +109,7 @@ The layer loads its bundled files from `cockpits-defaults` and applies user file
 
 Once per DCS launch, the standalone installation scans the local DCS installation and Saved Games profiles in a separate background process. It skips aircraft with an existing map and saves new maps to `cockpits` as they finish. The cockpit window shows the latest result from `dcs-eyes-cockpit-export.log`. If a module export fails, the worker records the error and continues scanning. Export requires readable module assets and DCS’s `bin\luae.exe`.
 
-**Snap to nearby cockpit controls** is enabled by default. The plugin uses the angle from your gaze ray to select the nearest clickable point within the configured threshold, then projects the selected 3D point through the submitted cockpit eye views to place the cursor. The default snap angle is 1.5°. Turn snapping off or set the angle to `0` in **Advanced → Cockpit behavior**. The F/A-18C, JF-17, and TF-51D have clickable maps. The Su-25T export contains named connectors only.
+**Snap to nearby cockpit controls** is enabled by default. The plugin uses the angle from your gaze ray to select the nearest clickable point within the configured threshold, then projects the selected 3D point through the submitted cockpit eye views to place the cursor. The default snap angle is 1.5°. Turn snapping off or set the angle to `0` in **Advanced → Cockpit behavior**. The F-16C, F/A-18C, JF-17, and TF-51D have clickable maps. The Su-25T export contains named connectors only.
 
 Use **Snap X gain** and **Snap Y gain** to tune how far the snapped cursor moves from the calibrated center. The defaults are 1.5 and 8/7. Increase the gain on an axis if the cursor falls short along that axis. These values are saved as `CockpitSnapGainX` and `CockpitSnapGainY` under `[Gaze]`.
 

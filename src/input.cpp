@@ -38,10 +38,11 @@ struct ReleaseDirectInput {
 template<class T>
 using DirectInputPtr = std::unique_ptr<T, ReleaseDirectInput>;
 
-enum Action : std::size_t { toggle, left_click, right_click, menu_recenter, menu_override, action_count };
+enum Action : std::size_t { toggle, left_click, right_click, menu_recenter, menu_override,
+                           map_view, cockpit_view, action_count };
 enum Modifier : unsigned {
     unmodified = 0, ctrl = 1, alt = 2, shift = 4,
-    left_win = 8, right_win = 16, any_win = 32,
+    left_win = 8, right_win = 16, any_win = 32, left_alt = 64, right_alt = 128,
 };
 
 struct KeyBinding {
@@ -203,7 +204,7 @@ std::optional<int> parse_key(std::wstring_view value) {
     constexpr std::pair<std::wstring_view, int> named_keys[] = {
         {L"INSERT", VK_INSERT}, {L"DELETE", VK_DELETE}, {L"HOME", VK_HOME}, {L"END", VK_END},
         {L"PAGEUP", VK_PRIOR}, {L"PAGEDOWN", VK_NEXT}, {L"SPACE", VK_SPACE}, {L"TAB", VK_TAB},
-        {L"ENTER", VK_RETURN}, {L"BACKSPACE", VK_BACK}, {L"ESCAPE", VK_ESCAPE},
+        {L"ENTER", VK_RETURN}, {L"BACKSPACE", VK_BACK}, {L"ESCAPE", VK_ESCAPE}, {L"APOSTROPHE", VK_OEM_7},
         {L"LEFT", VK_LEFT}, {L"RIGHT", VK_RIGHT}, {L"UP", VK_UP}, {L"DOWN", VK_DOWN},
         {L"LSHIFT", VK_LSHIFT}, {L"RSHIFT", VK_RSHIFT}, {L"LCTRL", VK_LCONTROL},
         {L"RCTRL", VK_RCONTROL}, {L"LALT", VK_LMENU}, {L"RALT", VK_RMENU},
@@ -219,6 +220,7 @@ std::optional<int> parse_key(std::wstring_view value) {
 std::optional<KeyBinding> parse_keyboard(std::wstring_view value) {
     constexpr std::pair<std::wstring_view, unsigned> named_modifiers[] = {
         {L"CTRL", ctrl}, {L"ALT", alt}, {L"SHIFT", shift},
+        {L"LALT", left_alt}, {L"RALT", right_alt},
         {L"LWIN", left_win}, {L"RWIN", right_win}, {L"WIN", any_win},
     };
     unsigned modifiers = 0;
@@ -273,6 +275,8 @@ std::array<Binding, action_count> read_bindings(const IniDocument& config, Log l
         {"RightClickKey", "RightClickJoystick", factory_defaults::RightClickKey, factory_defaults::RightClickJoystick, "right click"},
         {"MenuRecenterKey", "MenuRecenterJoystick", factory_defaults::MenuRecenterKey, factory_defaults::MenuRecenterJoystick, "recenter menu"},
         {"MenuOverrideKey", "MenuOverrideJoystick", factory_defaults::MenuOverrideKey, factory_defaults::MenuOverrideJoystick, "hold menu mapping"},
+        {"MapViewKey", "MapViewJoystick", factory_defaults::MapViewKey, factory_defaults::MapViewJoystick, "map view"},
+        {"CockpitViewKey", "CockpitViewJoystick", factory_defaults::CockpitViewKey, factory_defaults::CockpitViewJoystick, "return to cockpit"},
     }};
     std::array<Binding, action_count> bindings{};
     for (std::size_t i = 0; i < bindings.size(); ++i) {
@@ -434,6 +438,8 @@ unsigned keyboard_modifiers() {
                           (key_down(VK_RWIN) ? right_win : unmodified);
     return (key_down(VK_CONTROL) ? ctrl : unmodified) |
            (key_down(VK_MENU) ? alt : unmodified) |
+           (key_down(VK_LMENU) ? left_alt : unmodified) |
+           (key_down(VK_RMENU) ? right_alt : unmodified) |
            (key_down(VK_SHIFT) ? shift : unmodified) |
            win_keys | (win_keys ? any_win : unmodified);
 }
@@ -615,6 +621,10 @@ public:
     }
     bool take_calibration_request() noexcept { return calibration_chord_.take_request() && focused(); }
     bool take_menu_recenter_request() noexcept { return std::exchange(recenter_requested_, false) && focused(); }
+    std::optional<PanelShortcut> take_panel_shortcut() noexcept {
+        const auto requested = std::exchange(panel_shortcut_, std::nullopt);
+        return focused() ? requested : std::nullopt;
+    }
 
     void reload(const IniDocument& config) {
         bindings_ = read_bindings(config, log_);
@@ -660,13 +670,18 @@ public:
         const bool lost_toggle_joystick = held_[toggle].joystick && !levels[toggle].joystick;
         const auto now = Clock::now();
         if (same_window) {
-            const auto prior_recenter = held_[menu_recenter];
+            const auto prior = held_;
             for (std::size_t i = 0; i < levels.size(); ++i) {
                 held_[i].update(levels[i], previous_[i]);
             }
             gaze_toggle_.update(held_[toggle].active(), lost_toggle_joystick, now);
-            if (held_[menu_recenter].pressed_since(prior_recenter)) {
+            if (held_[menu_recenter].pressed_since(prior[menu_recenter])) {
                 recenter_requested_ = true;
+            }
+            if (held_[cockpit_view].pressed_since(prior[cockpit_view])) {
+                panel_shortcut_ = PanelShortcut::cockpit;
+            } else if (held_[map_view].pressed_since(prior[map_view])) {
+                panel_shortcut_ = PanelShortcut::map;
             }
         }
         previous_ = levels;
@@ -680,11 +695,6 @@ public:
         // Exclude our own injected right-down from the physical button state.
         const bool physical_right = !(pressed_buttons_ & MOUSEEVENTF_RIGHTUP) && key_down(VK_RBUTTON);
         head_scrolling_ = !enabled() && !calibrating && !reserved && (held_[right_click].active() || physical_right);
-        if (head_scrolling_ && held_[right_click].active()) {
-            scroll_consumed_right_ = true;
-        } else if (!levels[right_click].active()) {
-            scroll_consumed_right_ = false;
-        }
         if (calibrating) {
             // Bindings held at the end of calibration require a new press.
             held_[left_click] = {};
@@ -716,10 +726,10 @@ private:
         gaze_toggle_.cancel_press();
         calibration_chord_.cancel();
         recenter_requested_ = false;
+        panel_shortcut_.reset();
         reset_head_drag();
         reset_head_scroll();
         head_scrolling_ = false;
-        scroll_consumed_right_ = false;
         physical_left_down_ = false;
         sent_cursor_move_ = false;
         if (!window_) {
@@ -967,7 +977,7 @@ private:
         // Use each button's release flag to represent it in both masks.
         const DWORD desired = suppress_buttons ? 0 :
             (held_[left_click].active() ? MOUSEEVENTF_LEFTUP : 0) |
-            (held_[right_click].active() && !scroll_consumed_right_ ? MOUSEEVENTF_RIGHTUP : 0);
+            (held_[right_click].active() ? MOUSEEVENTF_RIGHTUP : 0);
         pending_button_releases_ |= pressed_buttons_ & ~desired;
         DWORD presses = desired & ~pressed_buttons_;
         // A synthetic left down can appear in the same state query as the physical button.
@@ -1009,14 +1019,14 @@ private:
         if (pending_button_releases_ != 0) {
             events[count++] = mouse_event(pending_button_releases_);
         }
-        if (wheel) {
-            events[count++] = *wheel;
-        }
         if (presses & MOUSEEVENTF_LEFTUP) {
             events[count++] = mouse_event(MOUSEEVENTF_LEFTDOWN);
         }
         if (presses & MOUSEEVENTF_RIGHTUP) {
             events[count++] = mouse_event(MOUSEEVENTF_RIGHTDOWN);
+        }
+        if (wheel) {
+            events[count++] = *wheel;
         }
         if (count == 0) {
             return;
@@ -1082,8 +1092,8 @@ private:
     std::optional<float> scroll_yaw_;
     double scroll_fractional_notches_{};
     bool head_scrolling_{};
-    bool scroll_consumed_right_{};
     bool recenter_requested_{};
+    std::optional<PanelShortcut> panel_shortcut_;
     bool physical_left_down_{};
     bool sent_cursor_move_{};
     bool reported_joysticks_{};
@@ -1119,6 +1129,10 @@ bool Input::take_calibration_request() noexcept {
 
 bool Input::take_menu_recenter_request() noexcept {
     return state_->take_menu_recenter_request();
+}
+
+std::optional<PanelShortcut> Input::take_panel_shortcut() noexcept {
+    return state_->take_panel_shortcut();
 }
 
 bool Input::menu_override_active() const noexcept {

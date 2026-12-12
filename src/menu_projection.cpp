@@ -199,6 +199,39 @@ bool usable_menu_surface(const XrCompositionLayerCylinderKHR& cylinder) noexcept
            valid_pose(cylinder.pose) && valid_cylinder(cylinder);
 }
 
+MenuSurfaceDebug inspect_menu_layers(const XrFrameEndInfo& frame) noexcept {
+    MenuSurfaceDebug debug;
+    for (uint32_t i = frame.layers ? frame.layerCount : 0; i > 0; --i) {
+        const auto* layer = frame.layers[i - 1];
+        XrExtent2Di pixels{};
+        if (layer && layer->type == XR_TYPE_COMPOSITION_LAYER_QUAD) {
+            ++debug.quad_count;
+            pixels = reinterpret_cast<const XrCompositionLayerQuad*>(layer)->subImage.imageRect.extent;
+        } else if (layer && layer->type == XR_TYPE_COMPOSITION_LAYER_CYLINDER_KHR) {
+            ++debug.cylinder_count;
+            pixels = reinterpret_cast<const XrCompositionLayerCylinderKHR*>(layer)->subImage.imageRect.extent;
+        } else if (layer && layer->type == XR_TYPE_COMPOSITION_LAYER_PROJECTION) {
+            ++debug.projection_count;
+            continue;
+        } else {
+            ++debug.other_count;
+            continue;
+        }
+        if (debug.row_count < debug.rows.size()) {
+            debug.rows[debug.row_count++] = {i - 1, layer->type, pixels.width, pixels.height};
+        }
+    }
+    return debug;
+}
+
+void MenuSurfaceDebug::set_status(uint32_t index, MenuLayerStatus status) noexcept {
+    auto visible = std::span{rows}.first(row_count);
+    const auto row = std::ranges::find(visible, index, &MenuLayerDebug::index);
+    if (row != visible.end()) {
+        row->status = status;
+    }
+}
+
 std::optional<MenuSurface> merge_menu_stereo_pair(const MenuSurface& first, const MenuSurface& second) noexcept {
     return std::visit([&](const auto& shape) -> std::optional<MenuSurface> {
         using Shape = std::decay_t<decltype(shape)>;

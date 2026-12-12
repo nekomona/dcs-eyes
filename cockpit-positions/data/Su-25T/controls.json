@@ -505,9 +505,9 @@
   {
    "name": "DUM-LOCKS-DRIVER",
    "position": [
-    0.2449,
-    -0.3939,
-    -0.3918
+    0.2522,
+    -0.3795,
+    -0.4042
    ],
    "hit_box_half_size": null,
    "animated_by_arguments": [
@@ -597,9 +597,9 @@
   {
    "name": "DUM-SUPP-FOOT",
    "position": [
-    0.5077,
-    0.1209,
-    0.2226
+    0.5007,
+    0.1132,
+    0.2255
    ],
    "hit_box_half_size": [
     0.4426,
@@ -637,9 +637,9 @@
   {
    "name": "DUM-HLPR-KNEE-JETT",
    "position": [
-    -0.5006,
-    -0.1907,
-    0.1868
+    -0.5038,
+    -0.1889,
+    0.1838
    ],
    "hit_box_half_size": null,
    "animated_by_arguments": [
@@ -651,9 +651,9 @@
   {
    "name": "DUM-HLPR-KNEE",
    "position": [
-    -0.5006,
-    -0.1907,
-    0.1868
+    -0.5038,
+    -0.1889,
+    0.1838
    ],
    "hit_box_half_size": null,
    "animated_by_arguments": [
@@ -701,5 +701,5 @@
    ]
   }
  ],
- "dcs_version": "131081.30490.32.2"
+ "dcs_version": "2.9.33.31054"
 }

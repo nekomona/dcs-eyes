@@ -1,5 +1,6 @@
 #include "calibration_overlay.hpp"
 #include "gaze.hpp"
+#include "menu_projection.hpp"
 
 #include <windows.h>
 #include <d3d11.h>
@@ -40,6 +41,9 @@ constexpr OverlayGeometry calibration_geometry{
 };
 constexpr OverlayGeometry depth_geometry{
     {480, 160}, {0.43f, 0.0f, -1.0f}, {0.27f, 0.09f},
+};
+constexpr OverlayGeometry menu_debug_geometry{
+    {960, 508}, {0.43f, 0.27f, -1.1f}, {0.52f, 0.275f},
 };
 constexpr int glyph_pixels = 32;
 constexpr int glyph_cell = glyph_pixels + 2;
@@ -249,6 +253,51 @@ public:
         } else {
             const bool unavailable = centimetres == depth_unavailable;
             label(unavailable ? L"Unavailable" : L"Waiting", value_rect, unavailable ? warning : muted, DT_LEFT);
+        }
+        return finish(rgba);
+    }
+
+    const void* paint_menu_debug(const MenuSurfaceDebug& debug, bool rgba) noexcept {
+        using Mapping = MenuSurfaceDebug::Mapping;
+        constexpr const wchar_t* mappings[]{L"Waiting for gaze", L"Cockpit (headset-relative)",
+            L"Menu angular fallback", L"Loadout angular fallback", L"Menu surface", L"Menu surface (gaze outside)",
+            L"Menu fallback waiting for headset pose", L"Pause menu angular fallback", L"F10 map angular fallback"};
+        constexpr const wchar_t* statuses[]{L"Waiting for gaze", L"Behind scene projection", L"Invalid layer metadata",
+            L"Swapchain or image rejected", L"Aspect ratio rejected", L"Pose unavailable", L"No matching eye layer",
+            L"Gaze misses surface", L"Candidate", L"Lower priority", L"Selected"};
+        fill(0, 0, width_, height_, transparent);
+        shade(0, 0, width_, height_);
+        const auto line = [&](const wchar_t* text, int y, COLORREF color) {
+            label(text, {24, y, width_ - 24, y + 42}, color, DT_LEFT);
+        };
+        SelectObject(dc_, heading_);
+        line(L"OpenXR menu surfaces", 12, accent);
+        SelectObject(dc_, body_);
+        wchar_t text[120]{};
+        std::swprintf(text, std::size(text), L"DCS layers   Projection %u   Quad %u   Cylinder %u   Other %u",
+                      debug.projection_count, debug.quad_count, debug.cylinder_count, debug.other_count);
+        line(text, 58, muted);
+        const auto on_off = [](bool value) { return value ? L"on" : L"off"; };
+        std::swprintf(text, std::size(text), L"Menu hook %ls   Loadout hook %ls   Override %ls   Map key %ls",
+                      on_off(debug.menu_hook), on_off(debug.loadout_hook), on_off(debug.override_held),
+                      on_off(debug.map_shortcut_active));
+        line(text, 98, muted);
+        line(mappings[static_cast<std::size_t>(debug.mapping)], 140,
+             debug.mapping == Mapping::surface ? success : warning);
+        for (std::size_t i = 0; i < debug.row_count; ++i) {
+            const auto& row = debug.rows[i];
+            const auto* shape = row.type == XR_TYPE_COMPOSITION_LAYER_QUAD ? L"Quad" : L"Cylinder";
+            std::swprintf(text, std::size(text), L"#%u  %ls  %d x %d   %ls", row.index + 1, shape, row.width, row.height,
+                          statuses[static_cast<std::size_t>(row.status)]);
+            line(text, 188 + static_cast<int>(i) * 42, row.status == MenuLayerStatus::selected ? success : muted);
+        }
+        const auto surface_count = debug.quad_count + debug.cylinder_count;
+        if (!surface_count) {
+            line(L"No quad or cylinder submitted by DCS", 188, muted);
+        } else if (debug.ambiguous) {
+            line(L"Cannot choose between similarly sized surfaces", 448, warning);
+        } else if (surface_count > debug.row_count) {
+            line(L"Showing the topmost surfaces", 448, muted);
         }
         return finish(rgba);
     }
@@ -590,6 +639,32 @@ private:
     std::optional<int> displayed_;
 };
 
+class MenuSurfaceDebugOverlay::State {
+public:
+    bool initialize(XrInstance instance, XrSession session, XrSpace view, PFN_xrGetInstanceProcAddr next,
+                    ID3D11Device* device) {
+        return panel_.initialize(menu_debug_geometry.pixels, 29, 37) &&
+               swapchain_.initialize(instance, session, view, next, device, menu_debug_geometry);
+    }
+
+    const XrCompositionLayerQuad* draw(const MenuSurfaceDebug& debug) noexcept {
+        const auto* quad = swapchain_.draw(displayed_ == debug, [&](bool rgba) {
+            return panel_.paint_menu_debug(debug, rgba);
+        });
+        if (quad) {
+            displayed_ = debug;
+        }
+        return quad;
+    }
+
+    bool failed() const noexcept { return swapchain_.failed(); }
+
+private:
+    PanelImage panel_;
+    QuadOverlay swapchain_;
+    std::optional<MenuSurfaceDebug> displayed_;
+};
+
 class CockpitSnapOverlay::State {
 public:
     bool initialize(XrInstance instance, XrSession session, PFN_xrGetInstanceProcAddr next, ID3D11Device* device) {
@@ -758,6 +833,35 @@ bool DepthDebugOverlay::failed() const noexcept {
 }
 
 void DepthDebugOverlay::reset() noexcept {
+    state_.reset();
+}
+
+MenuSurfaceDebugOverlay::MenuSurfaceDebugOverlay() noexcept = default;
+MenuSurfaceDebugOverlay::~MenuSurfaceDebugOverlay() = default;
+
+bool MenuSurfaceDebugOverlay::initialize(XrInstance instance, XrSession session, XrSpace view,
+                                         PFN_xrGetInstanceProcAddr next, ID3D11Device* device) noexcept {
+    try {
+        auto state = std::make_unique<State>();
+        if (!state->initialize(instance, session, view, next, device)) {
+            return false;
+        }
+        state_ = std::move(state);
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
+const XrCompositionLayerQuad* MenuSurfaceDebugOverlay::draw(const MenuSurfaceDebug& debug) noexcept {
+    return state_ ? state_->draw(debug) : nullptr;
+}
+
+bool MenuSurfaceDebugOverlay::failed() const noexcept {
+    return state_ && state_->failed();
+}
+
+void MenuSurfaceDebugOverlay::reset() noexcept {
     state_.reset();
 }
 

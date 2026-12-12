@@ -85,7 +85,8 @@ def dcs_version(dcs):
         if not version.VerQueryValueW(data, "\\", ctypes.byref(pointer), ctypes.byref(length)):
             return "unknown"
         parts = ctypes.cast(pointer, ctypes.POINTER(ctypes.c_uint32))
-        return "%d.%d.%d.%d" % (parts[2], parts[3] & 0xFFFF, parts[3] >> 16, parts[2] >> 16)
+        # VS_FIXEDFILEINFO: major and minor in the first double word, build and revision in the second.
+        return "%d.%d.%d.%d" % (parts[2] >> 16, parts[2] & 0xFFFF, parts[3] >> 16, parts[3] & 0xFFFF)
     except Exception:
         return "unknown"
 

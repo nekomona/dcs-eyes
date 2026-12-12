@@ -81,7 +81,7 @@ std::optional<CursorPosition> screen_position(GazeAngles angles, CalibrationRay 
         const auto& reference = context->head_in_menu_reference ? context->head_in_menu_reference : context->head_in_local;
         ray = reference ? rotate_direction(*reference, *ray) : std::nullopt;
     }
-    return ray ? project_gaze(*ray, context->field, context->settings, context->view, false) : std::nullopt;
+    return ray ? project_gaze(*ray, context->field, context->settings, context->view, false, context->panel) : std::nullopt;
 }
 
 void write_screen_position(std::ostream& json, std::optional<CursorPosition> position) {
@@ -139,6 +139,9 @@ void write_projection_context(std::ostream& json, const std::optional<Calibratio
     write_pair(json, "x", context->settings.offset_x, "y", context->settings.offset_y);
     json << ",\"scale\":";
     write_pair(json, "x", context->settings.scale_x, "y", context->settings.scale_y);
+    const auto [panel_x, panel_y] = panel_scale(context->settings, context->view, context->panel);
+    json << ",\"panel_scale\":";
+    write_pair(json, "x", panel_x, "y", panel_y);
     json << ",\"smooth_milliseconds\":";
     write_number(json, context->settings.smooth_milliseconds);
     json << "}}";

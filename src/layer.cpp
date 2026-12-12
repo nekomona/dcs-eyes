@@ -63,8 +63,10 @@ T xr_struct(XrStructureType type) {
 }
 
 int module_address;
-std::atomic_bool dcs_menu_active{};
+enum class DcsScreen { unknown, main, cockpit, pause };
+std::atomic<DcsScreen> dcs_screen{DcsScreen::unknown};
 std::atomic_bool dcs_loadout_visible{};
+std::atomic<unsigned> dcs_mission_changes{};
 
 std::string utf8_path(const std::filesystem::path& path) {
     const auto utf8 = path.u8string();
@@ -153,6 +155,15 @@ GazeSettings read_gaze_settings(const IniDocument& config) {
         read("CockpitSnapGainY", defaults.cockpit_snap_gain_y, 0.01f, 10.0f),
         read("HeadDragGain", defaults.head_drag_gain, 0.01f, 10.0f),
         read("HeadScrollGain", defaults.head_scroll_gain, 0.01f, 120.0f),
+        read("ShowMenuSurfacesInVr", defaults.show_menu_surfaces_in_vr, 0.0f, 1.0f) == 1.0f,
+        {{
+            {read("PauseMenuScaleX", defaults.panel_scales[0][0], 0.1f, 10.0f),
+             read("PauseMenuScaleY", defaults.panel_scales[0][1], 0.1f, 10.0f)},
+            {read("LoadoutMenuScaleX", defaults.panel_scales[1][0], 0.1f, 10.0f),
+             read("LoadoutMenuScaleY", defaults.panel_scales[1][1], 0.1f, 10.0f)},
+            {read("MapMenuScaleX", defaults.panel_scales[2][0], 0.1f, 10.0f),
+             read("MapMenuScaleY", defaults.panel_scales[2][1], 0.1f, 10.0f)},
+        }},
     };
 }
 
@@ -520,6 +531,9 @@ struct Session {
     DepthDebugOverlay depth_debug_overlay;
     bool depth_debug_overlay_ready{};
     bool depth_debug_overlay_disabled{};
+    MenuSurfaceDebugOverlay menu_debug_overlay;
+    bool menu_debug_overlay_ready{};
+    bool menu_debug_overlay_disabled{};
     CockpitSnapOverlay snap_overlay;
     bool snap_overlay_ready{};
     bool snap_overlay_disabled{};
@@ -555,6 +569,8 @@ struct Session {
     std::optional<GazeCalibration> calibration_prior;
     std::array<std::optional<CalibrationProjectionContext>, calibration_point_count> calibration_projections;
     MenuHeading menu_heading;
+    bool map_shortcut_active{};
+    unsigned mission_changes{};
     std::optional<LocalOriginChange> head_origin_change;
     ConfigVersion config_version;
     Clock::time_point next_config_check{};
@@ -739,12 +755,15 @@ struct Session {
             finish_calibration(CalibrationOverlayPhase::cancelled, "cancelled", Clock::now(), false);
         }
         input.reset();
+        map_shortcut_active = false;
         request_cockpit_view(false);
         snap_overlay.reset();
         snap_overlay_ready = false;
         depth_frames.reset();
         depth_debug_overlay.reset();
         depth_debug_overlay_ready = false;
+        menu_debug_overlay.reset();
+        menu_debug_overlay_ready = false;
         calibration_overlay.reset();
         calibration_overlay_ready = false;
         if (tracker_fb != XR_NULL_HANDLE) {
@@ -977,7 +996,7 @@ struct Session {
 
     std::optional<MenuSurface> menu_surface(const XrFrameEndInfo& frame,
                                             std::optional<MenuAim> cockpit_aim = std::nullopt,
-                                            bool loadout = false) const {
+                                            bool loadout = false, MenuSurfaceDebug* debug = nullptr) const {
         if (!frame.layers || !view_space) {
             return std::nullopt;
         }
@@ -989,54 +1008,79 @@ struct Session {
         };
         std::optional<MenuSurface> best;
         uint32_t best_layer_index{};
+        std::optional<uint32_t> best_other_eye;
         float best_area{}, second_area{};
         std::vector<Candidate> single_eye;
-        const auto rank = [&](MenuSurface surface, float area, uint32_t layer_index) {
+        const auto mark = [&](uint32_t index, MenuLayerStatus status, std::optional<uint32_t> other = std::nullopt) {
+            if (debug) {
+                debug->set_status(index, status);
+                if (other) {
+                    debug->set_status(*other, status);
+                }
+            }
+        };
+        const auto rank = [&](MenuSurface surface, float area, uint32_t layer_index,
+                              std::optional<uint32_t> other = std::nullopt) {
             if (cockpit_aim) {
                 // In a mixed frame, later layers are composited above earlier layers.
-                if ((!best || layer_index > best_layer_index) &&
-                    intersect_menu_surface(cockpit_aim->origin, cockpit_aim->direction, surface)) {
-                    best = std::move(surface);
-                    best_layer_index = layer_index;
+                if (best && layer_index <= best_layer_index) {
+                    mark(layer_index, MenuLayerStatus::lower_priority, other);
+                    return;
                 }
+                if (!intersect_menu_surface(cockpit_aim->origin, cockpit_aim->direction, surface)) {
+                    mark(layer_index, MenuLayerStatus::missed, other);
+                    return;
+                }
+            } else if (area <= best_area) {
+                second_area = std::max(second_area, area);
+                mark(layer_index, MenuLayerStatus::candidate, other);
                 return;
-            }
-            if (area > best_area) {
+            } else {
                 second_area = best_area;
                 best_area = area;
-                best = surface;
-            } else {
-                second_area = std::max(second_area, area);
             }
+            mark(layer_index, MenuLayerStatus::candidate, other);
+            best = std::move(surface);
+            best_layer_index = layer_index;
+            best_other_eye = other;
         };
         const auto consider = [&](auto layer, float physical_aspect, uint32_t layer_index) {
             const auto rect = layer.subImage.imageRect.extent;
             const float minimum_aspect = loadout ? 0.65f : 1.15f;
-            if (!usable_menu_surface(layer) || !menu_canvas(handle, layer.subImage, loadout) ||
-                physical_aspect < minimum_aspect || physical_aspect > 4.0f || !std::isfinite(physical_aspect)) {
+            if (!usable_menu_surface(layer)) {
+                mark(layer_index, MenuLayerStatus::invalid_metadata);
+                return;
+            }
+            if (!menu_canvas(handle, layer.subImage, loadout)) {
+                mark(layer_index, MenuLayerStatus::swapchain);
                 return;
             }
             const auto pixel_aspect = static_cast<float>(rect.width) / rect.height;
             const bool both = layer.eyeVisibility == XR_EYE_VISIBILITY_BOTH;
-            if ((both && pixel_aspect < minimum_aspect) || pixel_aspect > 4.0f ||
+            if (physical_aspect < minimum_aspect || physical_aspect > 4.0f || !std::isfinite(physical_aspect) ||
+                (both && pixel_aspect < minimum_aspect) || pixel_aspect > 4.0f ||
                 std::abs(std::log(pixel_aspect / physical_aspect)) > std::log(both ? 1.5f : 2.0f)) {
+                mark(layer_index, MenuLayerStatus::aspect);
                 return;
             }
             const auto transform = space_in_view(layer.space, frame.displayTime);
             const auto pose = transform ? transform_pose(*transform, layer.pose) : std::nullopt;
             if (!pose) {
+                mark(layer_index, MenuLayerStatus::pose);
                 return;
             }
             layer.pose = *pose;
             layer.space = view_space;
             layer.next = nullptr;
             if (!usable_menu_surface(layer)) {
+                mark(layer_index, MenuLayerStatus::pose);
                 return;
             }
             const auto area = static_cast<float>(rect.width) * rect.height;
             if (both) {
                 rank(layer, area, layer_index);
             } else {
+                mark(layer_index, MenuLayerStatus::unpaired);
                 single_eye.push_back({layer, layer.eyeVisibility, area, layer_index});
             }
         };
@@ -1047,6 +1091,13 @@ struct Session {
                 if (layer && layer->type == XR_TYPE_COMPOSITION_LAYER_PROJECTION) {
                     first_layer = i;
                     break;
+                }
+            }
+        }
+        if (debug) {
+            for (auto& row : std::span{debug->rows}.first(debug->row_count)) {
+                if (row.index < first_layer) {
+                    row.status = MenuLayerStatus::behind_scene;
                 }
             }
         }
@@ -1066,7 +1117,7 @@ struct Session {
             }
             std::optional<MenuSurface> paired;
             float pair_area{};
-            uint32_t pair_layer_index{};
+            uint32_t right_layer_index{};
             for (const auto& right : single_eye) {
                 if (right.eye == XR_EYE_VISIBILITY_RIGHT) {
                     if (auto merged = merge_menu_stereo_pair(left.surface, right.surface)) {
@@ -1076,16 +1127,24 @@ struct Session {
                         }
                         paired = std::move(merged);
                         pair_area = std::min(left.area, right.area);
-                        pair_layer_index = std::max(left.layer_index, right.layer_index);
+                        right_layer_index = right.layer_index;
                     }
                 }
             }
             if (paired) {
-                rank(*paired, pair_area, pair_layer_index);
+                rank(*paired, pair_area, std::max(left.layer_index, right_layer_index),
+                     std::min(left.layer_index, right_layer_index));
             }
         }
         // Two similarly large canvases are ambiguous. Avoid steering into an unrelated overlay.
-        return cockpit_aim || best_area > 1.25f * second_area ? best : std::nullopt;
+        if (best && (cockpit_aim || best_area > 1.25f * second_area)) {
+            mark(best_layer_index, MenuLayerStatus::selected, best_other_eye);
+            return best;
+        }
+        if (debug) {
+            debug->ambiguous = best.has_value();
+        }
+        return std::nullopt;
     }
 
     void note_menu_mapping(std::string_view mode) {
@@ -1095,6 +1154,10 @@ struct Session {
         logged_menu_mapping = mode;
         if (mode == "surface") {
             log("DCS Eyes menu mapping: submitted 2D surface.");
+        } else if (mode == "pause") {
+            log("DCS Eyes menu mapping: pause angular fallback.");
+        } else if (mode == "map") {
+            log("DCS Eyes menu mapping: F10 map angular fallback.");
         } else if (mode == "loadout") {
             log("DCS Eyes menu mapping: loadout angular fallback.");
         } else if (mode == "legacy") {
@@ -1397,7 +1460,8 @@ struct Session {
         }
     }
 
-    FrameGaze sample_gaze(const XrFrameEndInfo& frame, GazeView view, Clock::time_point now, bool loadout) {
+    FrameGaze sample_gaze(const XrFrameEndInfo& frame, GazeView view, Clock::time_point now, MenuPanel panel,
+                          MenuSurfaceDebug* debug) {
         FrameGaze sample;
         sample.view = view;
         const auto gaze = corrected_view_gaze(frame.displayTime);
@@ -1421,8 +1485,9 @@ struct Session {
         auto direction = gaze->direction;
         const auto origin = gaze->origin && valid_gaze_origin(*gaze->origin) ? *gaze->origin : XrVector3f{};
         const auto menu_ray = physical_gaze_direction(direction, origin, eye_correction.has_value());
-        const auto surface = view == GazeView::menu && !loadout ? menu_surface(frame) :
-            menu_ray ? menu_surface(frame, MenuAim{origin, *menu_ray}, loadout) : std::nullopt;
+        const bool mixed_panel = panel == MenuPanel::loadout || panel == MenuPanel::map;
+        const auto surface = view == GazeView::menu && !mixed_panel ? menu_surface(frame, std::nullopt, false, debug) :
+            menu_ray ? menu_surface(frame, MenuAim{origin, *menu_ray}, mixed_panel, debug) : std::nullopt;
         if (surface) {
             sample.view = GazeView::menu;
             sample.menu_mapping = "surface";
@@ -1442,8 +1507,12 @@ struct Session {
 
         if (view == GazeView::menu) {
             view_to_menu = menu_orientation(frame.displayTime);
-            sample.menu_mapping = loadout ? "loadout" : "legacy";
-            note_menu_mapping(sample.menu_mapping);
+            switch (panel) {
+            case MenuPanel::pause: sample.menu_mapping = "pause"; break;
+            case MenuPanel::loadout: sample.menu_mapping = "loadout"; break;
+            case MenuPanel::map: sample.menu_mapping = "map"; break;
+            case MenuPanel::main: sample.menu_mapping = "legacy"; break;
+            }
             const auto menu_direction = view_to_menu ? rotate_direction(*view_to_menu, direction) : std::nullopt;
             if (!menu_direction) {
                 depth_frames.reset();
@@ -1451,14 +1520,16 @@ struct Session {
             }
             direction = *menu_direction;
         }
+        note_menu_mapping(sample.menu_mapping);
         record_angles(direction);
 
         const auto field = locate_field(frame.displayTime);
         if (field) {
-            sample.target = project_gaze(direction, *field, settings, view);
+            sample.target = project_gaze(direction, *field, settings, view, true, panel);
         }
+        // Mixed projection pixels can match scenery or the cockpit behind the in-mission UI.
         const bool depth_requested = stereo_depth_requested() &&
-            (view == GazeView::cockpit || (view_to_menu && projection_layer(frame)));
+            (view == GazeView::cockpit || (panel == MenuPanel::main && view_to_menu && projection_layer(frame)));
         const bool snap_depth = view == GazeView::cockpit && cockpit_view_requested && settings.show_cockpit_snap_in_vr;
         const bool register_depth = view == GazeView::cockpit && cockpit_view_requested &&
             snap_holdover.seeks_stereo_reference();
@@ -1566,6 +1637,53 @@ struct Session {
         return panel;
     }
 
+    const XrCompositionLayerQuad* draw_menu_debug(const XrFrameEndInfo& frame, MenuSurfaceDebug& debug,
+                                                 const FrameGaze& gaze) {
+        const auto layer_limit = max_layers ? max_layers : XR_MIN_COMPOSITION_LAYERS_SUPPORTED;
+        if (menu_debug_overlay_disabled || !graphics_device || !view_space || frame.layerCount >= layer_limit) {
+            return nullptr;
+        }
+        using Mapping = MenuSurfaceDebug::Mapping;
+        if (gaze.menu_mapping == "surface") {
+            debug.mapping = gaze.target ? Mapping::surface : Mapping::surface_missed;
+        } else if (!gaze.menu_mapping.empty() && !gaze.angles) {
+            debug.mapping = Mapping::waiting_for_head;
+        } else if (gaze.menu_mapping == "loadout") {
+            debug.mapping = Mapping::loadout_angular;
+        } else if (gaze.menu_mapping == "pause") {
+            debug.mapping = Mapping::pause_angular;
+        } else if (gaze.menu_mapping == "map") {
+            debug.mapping = Mapping::map_angular;
+        } else if (gaze.menu_mapping == "legacy") {
+            debug.mapping = Mapping::menu_angular;
+        } else if (gaze.angles) {
+            debug.mapping = Mapping::cockpit;
+        }
+        if (!menu_debug_overlay_ready) {
+            menu_debug_overlay_ready = menu_debug_overlay.initialize(
+                instance->handle, handle, view_space, instance->next, graphics_device);
+            if (!menu_debug_overlay_ready) {
+                menu_debug_overlay_disabled = true;
+                log("Could not initialize the VR menu surface diagnostics.");
+                return nullptr;
+            }
+        }
+        const auto* panel = menu_debug_overlay.draw(debug);
+        if (menu_debug_overlay.failed()) {
+            menu_debug_overlay_disabled = true;
+            log("Could not draw the VR menu surface diagnostics.");
+        }
+        return panel;
+    }
+
+    void apply_panel_shortcut(PanelShortcut shortcut, DcsScreen screen) {
+        if (shortcut == PanelShortcut::cockpit) {
+            map_shortcut_active = false;
+        } else if (screen == DcsScreen::cockpit || screen == DcsScreen::unknown) {
+            map_shortcut_active = true;
+        }
+    }
+
     bool calibrating(Clock::time_point now) const {
         return calibration.active() || (calibration_feedback && now < calibration_feedback_until);
     }
@@ -1667,7 +1785,7 @@ struct Session {
         log("Headset calibration could not start. It requires a Direct3D 11 OpenXR session and a valid view.");
     }
 
-    const XrCompositionLayerQuad* draw_calibration(const XrFrameEndInfo& frame, GazeView view,
+    const XrCompositionLayerQuad* draw_calibration(const XrFrameEndInfo& frame, GazeView view, MenuPanel panel,
                                                  Clock::time_point now) {
         if (calibration.active()) {
             if (calibration_overlay.failed() || now - calibration_last_visible > std::chrono::seconds(2) ||
@@ -1702,7 +1820,7 @@ struct Session {
                         const auto orientation = view == GazeView::menu && !surface
                             ? menu_orientation(frame.displayTime) : std::nullopt;
                         calibration_projections[accepted - 1] = CalibrationProjectionContext{
-                            view, *field, settings, head, std::move(surface), orientation, gaze_origin};
+                            view, *field, settings, head, std::move(surface), orientation, gaze_origin, panel};
                     }
                 }
                 if (update.cue == CalibrationCue::point_completed) {
@@ -1841,6 +1959,8 @@ XRAPI_ATTR XrResult XRAPI_CALL destroy_instance(XrInstance handle) {
                 session->depth_frames.reset();
                 session->depth_debug_overlay.reset();
                 session->depth_debug_overlay_ready = false;
+                session->menu_debug_overlay.reset();
+                session->menu_debug_overlay_ready = false;
             }
         }
     }
@@ -2245,10 +2365,10 @@ XRAPI_ATTR XrResult XRAPI_CALL end_frame(XrSession handle, const XrFrameEndInfo*
     XrFrameEndInfo augmented_frame{};
     std::vector<const XrCompositionLayerBaseHeader*> layers;
     const auto* submission = info;
-    bool calibration_submitted{}, depth_submitted{}, snap_submitted{};
+    bool calibration_submitted{}, depth_submitted{}, snap_submitted{}, menu_debug_submitted{};
     const auto append_overlay = [&](const XrCompositionLayerQuad* layer, bool& submitted) {
         if (layer) {
-            if (layers.empty()) {
+            if (layers.empty() && info->layerCount) {
                 layers.assign(info->layers, info->layers + info->layerCount);
             }
             layers.push_back(reinterpret_cast<const XrCompositionLayerBaseHeader*>(layer));
@@ -2267,6 +2387,7 @@ XRAPI_ATTR XrResult XRAPI_CALL end_frame(XrSession handle, const XrFrameEndInfo*
             const auto now = Clock::now();
             bool sampled_gaze{};
             bool sampling_cockpit_view{};
+            bool depth_debug{}, snap_debug{};
             if (session->running && info && info->type == XR_TYPE_FRAME_END_INFO) {
                 const bool has_layers = info->layers && info->layerCount > 0;
                 if (session->app_layers_present != has_layers) {
@@ -2278,11 +2399,41 @@ XRAPI_ATTR XrResult XRAPI_CALL end_frame(XrSession handle, const XrFrameEndInfo*
                 (recording || !session->running || !session->focused || !session->input->focused())) {
                 session->finish_calibration(CalibrationOverlayPhase::cancelled, "cancelled", now, false);
             }
-            if (session->running && session->focused && info &&
-                info->type == XR_TYPE_FRAME_END_INFO && info->layerCount) {
-                const bool loadout = dcs_loadout_visible.load(std::memory_order_relaxed) ||
-                                     session->input->menu_override_active();
-                gaze.view = gaze_view(*info, loadout || dcs_menu_active.load(std::memory_order_relaxed));
+            const bool frame_ready = session->running && session->focused && info &&
+                                     info->type == XR_TYPE_FRAME_END_INFO && (!info->layerCount || info->layers);
+            const auto screen = dcs_screen.load(std::memory_order_relaxed);
+            const bool menu_hook = screen == DcsScreen::main || screen == DcsScreen::pause;
+            const bool loadout_hook = dcs_loadout_visible.load(std::memory_order_relaxed);
+            const bool override_held = session->input->menu_override_active();
+            const auto mission_changes = dcs_mission_changes.load(std::memory_order_relaxed);
+            if (screen == DcsScreen::main || mission_changes != session->mission_changes) {
+                session->map_shortcut_active = false;
+            }
+            session->mission_changes = mission_changes;
+            auto panel = MenuPanel::main;
+            if (loadout_hook) {
+                panel = MenuPanel::loadout;
+            } else if (screen == DcsScreen::pause) {
+                panel = MenuPanel::pause;
+            } else if (screen != DcsScreen::main) {
+                if (session->map_shortcut_active) {
+                    panel = MenuPanel::map;
+                } else if (override_held) {
+                    panel = MenuPanel::loadout;
+                }
+            }
+            std::optional<MenuSurfaceDebug> menu_debug;
+            if (frame_ready && info->displayTime > 0 && session->settings.show_menu_surfaces_in_vr &&
+                !session->calibrating(now) && !session->menu_debug_overlay_disabled) {
+                // Inspect DCS's frame before adding any of our own overlays.
+                menu_debug = inspect_menu_layers(*info);
+                menu_debug->menu_hook = menu_hook;
+                menu_debug->loadout_hook = loadout_hook;
+                menu_debug->override_held = override_held;
+                menu_debug->map_shortcut_active = session->map_shortcut_active;
+            }
+            if (frame_ready && info->layerCount) {
+                gaze.view = gaze_view(*info, panel != MenuPanel::main || menu_hook);
                 const bool recentered = session->head_origin_change &&
                                         info->displayTime >= session->head_origin_change->time;
                 if (recentered) {
@@ -2304,12 +2455,12 @@ XRAPI_ATTR XrResult XRAPI_CALL end_frame(XrSession handle, const XrFrameEndInfo*
                 session->observe_menu_heading(info->displayTime);
                 if (session->calibrating(now)) {
                     if (info->layers && info->displayTime > 0 && session->input->focused()) {
-                        append_overlay(session->draw_calibration(*info, *gaze.view, now), calibration_submitted);
+                        append_overlay(session->draw_calibration(*info, *gaze.view, panel, now), calibration_submitted);
                     }
                 } else if (info->displayTime > 0) {
                     const bool in_cockpit = gaze.view == GazeView::cockpit;
-                    const bool depth_debug = session->settings.show_cockpit_depth_in_vr && in_cockpit;
-                    const bool snap_debug = session->settings.show_cockpit_snap_in_vr && in_cockpit && !recording;
+                    depth_debug = session->settings.show_cockpit_depth_in_vr && in_cockpit;
+                    snap_debug = session->settings.show_cockpit_snap_in_vr && in_cockpit && !recording;
                     const bool cockpit_view_needed = in_cockpit && !recording &&
                         (session->cockpit_snap_enabled() || snap_debug);
                     const bool waiting_for_recenter = cockpit_view_needed && session->snap_holdover.waiting_for_recenter(now);
@@ -2317,9 +2468,9 @@ XRAPI_ATTR XrResult XRAPI_CALL end_frame(XrSession handle, const XrFrameEndInfo*
                     session->request_cockpit_view(sampling_cockpit_view);
                     // Wait for DCS to attach its controls unless a gaze or VR debug feature needs tracking now.
                     const bool reading_gaze = session->gaze_attached || session->tracker_fb != XR_NULL_HANDLE ||
-                        session->input->enabled() || depth_debug || snap_debug;
+                        session->input->enabled() || depth_debug || snap_debug || menu_debug.has_value();
                     if (reading_gaze && session->tracking_available()) {
-                        gaze = session->sample_gaze(*info, *gaze.view, now, loadout);
+                        gaze = session->sample_gaze(*info, *gaze.view, now, panel, menu_debug ? &*menu_debug : nullptr);
                         sampled_gaze = true;
                     } else if (sampling_cockpit_view) {
                         session->apply_cockpit_snap(*info, gaze, std::nullopt);
@@ -2330,17 +2481,20 @@ XRAPI_ATTR XrResult XRAPI_CALL end_frame(XrSession handle, const XrFrameEndInfo*
                     }
                     session->snap_projection_frames = gaze.snap_projection
                         ? std::min(session->snap_projection_frames + 1, 3u) : 0;
-                    if (depth_debug) {
-                        append_overlay(session->draw_depth_debug(*submission, gaze), depth_submitted);
-                    }
-                    if (snap_debug) {
-                        for (const auto& marker : session->draw_snap_debug(*submission, gaze)) {
-                            append_overlay(&marker, snap_submitted);
-                        }
-                    }
                     if (!recording && !recentered && session->input->head_mouse_active()) {
                         head_mouse = session->sample_head_mouse(info->displayTime, *gaze.view);
                     }
+                }
+            }
+            if (menu_debug) {
+                append_overlay(session->draw_menu_debug(*submission, *menu_debug, gaze), menu_debug_submitted);
+            }
+            if (depth_debug) {
+                append_overlay(session->draw_depth_debug(*submission, gaze), depth_submitted);
+            }
+            if (snap_debug) {
+                for (const auto& marker : session->draw_snap_debug(*submission, gaze)) {
+                    append_overlay(&marker, snap_submitted);
                 }
             }
             if (!sampled_gaze) {
@@ -2360,7 +2514,8 @@ XRAPI_ATTR XrResult XRAPI_CALL end_frame(XrSession handle, const XrFrameEndInfo*
         if (session->input) {
             if (session->last_end_frame_result != result && (result != XR_SUCCESS || session->last_end_frame_result)) {
                 log("DCS_EYES_XR end_frame_result=" + std::to_string(result) +
-                    " snap_overlay=" + std::to_string(snap_submitted) + " depth_overlay=" + std::to_string(depth_submitted));
+                    " snap_overlay=" + std::to_string(snap_submitted) + " depth_overlay=" + std::to_string(depth_submitted) +
+                    " menu_debug_overlay=" + std::to_string(menu_debug_submitted));
             }
             session->last_end_frame_result = result;
             const auto now = Clock::now();
@@ -2376,7 +2531,7 @@ XRAPI_ATTR XrResult XRAPI_CALL end_frame(XrSession handle, const XrFrameEndInfo*
                     session->finish_calibration(CalibrationOverlayPhase::failed, "unavailable", now, false);
                     log("OpenXR rejected the headset calibration guide.");
                 }
-            } else if ((depth_submitted || snap_submitted) &&
+            } else if ((depth_submitted || snap_submitted || menu_debug_submitted) &&
                        (result == XR_ERROR_LAYER_INVALID || result == XR_ERROR_LAYER_LIMIT_EXCEEDED ||
                         result == XR_ERROR_SWAPCHAIN_RECT_INVALID || result == XR_ERROR_POSE_INVALID)) {
                 if (depth_submitted) {
@@ -2386,6 +2541,10 @@ XRAPI_ATTR XrResult XRAPI_CALL end_frame(XrSession handle, const XrFrameEndInfo*
                 if (snap_submitted) {
                     session->snap_overlay_disabled = true;
                     log("OpenXR rejected the VR cockpit snapping overlay.");
+                }
+                if (menu_debug_submitted) {
+                    session->menu_debug_overlay_disabled = true;
+                    log("OpenXR rejected the VR menu surface diagnostics.");
                 }
             }
             std::optional<CursorPosition> cursor;
@@ -2404,6 +2563,9 @@ XRAPI_ATTR XrResult XRAPI_CALL end_frame(XrSession handle, const XrFrameEndInfo*
             const bool recording_now = telemetry && telemetry->recording();
             session->input->update(interactive && !recording_now, was_enabled ? cursor : gaze.target,
                                    session->calibrating(now), head_mouse);
+            if (const auto shortcut = session->input->take_panel_shortcut(); shortcut && !session->calibrating(now)) {
+                session->apply_panel_shortcut(*shortcut, dcs_screen.load(std::memory_order_relaxed));
+            }
             if (session->input->take_menu_recenter_request()) {
                 session->menu_heading.request_recenter();
                 session->snap_holdover.begin_recenter();
@@ -2701,37 +2863,58 @@ void start_cockpit_scan(std::string_view profile) {
 
 // The Saved Games GameGUI hook loads these as zero-result Lua C functions.
 extern "C" __declspec(dllexport) int __cdecl dcs_eyes_show_menu(void*) noexcept {
-    if (!dcs_eyes::dcs_menu_active.exchange(true, std::memory_order_relaxed)) {
-        dcs_eyes::log("DCS_EYES_VIEW hook selected menu");
+    using namespace dcs_eyes;
+    if (dcs_screen.exchange(DcsScreen::main, std::memory_order_relaxed) != DcsScreen::main) {
+        log("DCS_EYES_VIEW hook selected main menu");
     }
-    dcs_eyes::dcs_loadout_visible.store(false, std::memory_order_relaxed);
+    dcs_loadout_visible.store(false, std::memory_order_relaxed);
+    return 0;
+}
+
+extern "C" __declspec(dllexport) int __cdecl dcs_eyes_show_pause(void*) noexcept {
+    using namespace dcs_eyes;
+    if (dcs_screen.exchange(DcsScreen::pause, std::memory_order_relaxed) != DcsScreen::pause) {
+        log("DCS_EYES_VIEW hook selected pause menu");
+    }
     return 0;
 }
 
 extern "C" __declspec(dllexport) int __cdecl dcs_eyes_show_cockpit(void*) noexcept {
-    if (dcs_eyes::dcs_menu_active.exchange(false, std::memory_order_relaxed)) {
-        dcs_eyes::log("DCS_EYES_VIEW hook selected cockpit");
+    using namespace dcs_eyes;
+    if (dcs_screen.exchange(DcsScreen::cockpit, std::memory_order_relaxed) != DcsScreen::cockpit) {
+        log("DCS_EYES_VIEW hook selected cockpit");
     }
     return 0;
 }
 
 extern "C" __declspec(dllexport) int __cdecl dcs_eyes_mission_start(void*) noexcept {
+    dcs_eyes::dcs_mission_changes.fetch_add(1, std::memory_order_relaxed);
     dcs_eyes::log("DCS_EYES_MISSION start");
     return 0;
 }
 
 extern "C" __declspec(dllexport) int __cdecl dcs_eyes_mission_stop(void*) noexcept {
+    dcs_eyes::dcs_mission_changes.fetch_add(1, std::memory_order_relaxed);
     dcs_eyes::log("DCS_EYES_MISSION stop");
     return 0;
 }
 
+extern "C" __declspec(dllexport) int __cdecl dcs_eyes_reset_panel_shortcut(void*) noexcept {
+    dcs_eyes::dcs_mission_changes.fetch_add(1, std::memory_order_relaxed);
+    return 0;
+}
+
 extern "C" __declspec(dllexport) int __cdecl dcs_eyes_show_loadout(void*) noexcept {
-    dcs_eyes::dcs_loadout_visible.store(true, std::memory_order_relaxed);
+    if (!dcs_eyes::dcs_loadout_visible.exchange(true, std::memory_order_relaxed)) {
+        dcs_eyes::log("DCS_EYES_VIEW hook detected loadout open");
+    }
     return 0;
 }
 
 extern "C" __declspec(dllexport) int __cdecl dcs_eyes_hide_loadout(void*) noexcept {
-    dcs_eyes::dcs_loadout_visible.store(false, std::memory_order_relaxed);
+    if (dcs_eyes::dcs_loadout_visible.exchange(false, std::memory_order_relaxed)) {
+        dcs_eyes::log("DCS_EYES_VIEW hook detected loadout closed");
+    }
     return 0;
 }
 
