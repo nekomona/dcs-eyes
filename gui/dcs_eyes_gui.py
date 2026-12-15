@@ -778,7 +778,11 @@ class CockpitWindow:
         self.import_button.pack(side="left", padx=(0, 6))
         ttk.Button(buttons, text=self.tr("Save selected JSON as…"), command=self.save_file).pack(side="left", padx=(0, 6))
         self.export_button = ttk.Button(buttons, text=self.tr("Export DCS module…"), command=self.export_module)
-        self.export_button.pack(side="left")
+        self.export_button.pack(side="left", padx=(0, 6))
+        self.delete_button = ttk.Button(buttons, text=self.tr("Delete selected JSON…"), command=self.delete_file,
+                                        state="disabled")
+        self.delete_button.pack(side="left")
+        self.table.bind("<<TreeviewSelect>>", self.update_delete_button)
         ttk.Label(frame, textvariable=self.status, wraplength=690).grid(row=2, column=0, sticky="w")
         ttk.Label(frame, textvariable=self.automatic_status, wraplength=690).grid(row=3, column=0, sticky="w")
         ttk.Label(frame, text=str(directory / cockpit_config.CUSTOM), wraplength=690).grid(row=4, column=0, sticky="w")
@@ -789,6 +793,40 @@ class CockpitWindow:
         self.root.after_cancel(self.job)
         self.root.destroy()
 
+    def selected_entry(self):
+        selected = next(iter(self.table.selection()), None)
+        return next((entry for entry in self.entries if entry.unit_type == selected), None)
+
+    def update_delete_button(self, _event=None):
+        entry = self.selected_entry()
+        enabled = entry is not None and entry.custom and not self.export_button.instate(["disabled"])
+        self.delete_button.state(["!disabled" if enabled else "disabled"])
+
+    def refresh_entries(self):
+        try:
+            files = tuple((path, path.stat().st_mtime_ns, path.stat().st_size)
+                          for folder in (cockpit_config.DEFAULTS, cockpit_config.CUSTOM)
+                          for path in sorted((self.directory / folder).glob("*.json")))
+            if files == self.files:
+                return
+            entries = cockpit_config.list_cockpits(self.directory)
+        except FileNotFoundError:
+            return
+        except OSError as error:
+            self.status.set(str(error))
+            return
+        selected = next(iter(self.table.selection()), "")
+        self.entries = entries
+        for item in self.table.get_children():
+            self.table.delete(item)
+        for entry in entries:
+            self.table.insert("", "end", iid=entry.unit_type, values=(
+                entry.unit_type, entry.module, entry.controls, self.tr("Custom" if entry.custom else "Bundled")))
+        if selected and self.table.exists(selected):
+            self.table.selection_set(selected)
+        self.files = files
+        self.update_delete_button()
+
     def poll(self):
         try:
             error, message = self.results.get_nowait()
@@ -797,22 +835,10 @@ class CockpitWindow:
         else:
             self.export_button.state(["!disabled"])
             self.import_button.state(["!disabled"])
+            self.update_delete_button()
             self.status.set(message if not error else self.tr("Could not export this cockpit. {error}", error=message))
+        self.refresh_entries()
         try:
-            files = tuple((path, path.stat().st_mtime_ns, path.stat().st_size)
-                          for folder in (cockpit_config.DEFAULTS, cockpit_config.CUSTOM)
-                          for path in sorted((self.directory / folder).glob("*.json")))
-            if files != self.files:
-                selected = next(iter(self.table.selection()), "")
-                self.entries = cockpit_config.list_cockpits(self.directory)
-                for item in self.table.get_children():
-                    self.table.delete(item)
-                for entry in self.entries:
-                    self.table.insert("", "end", iid=entry.unit_type, values=(
-                        entry.unit_type, entry.module, entry.controls, self.tr("Custom" if entry.custom else "Bundled")))
-                if selected and self.table.exists(selected):
-                    self.table.selection_set(selected)
-                self.files = files
             with (self.directory / cockpit_config.EXPORT_LOG).open("rb") as log:
                 log.seek(max(0, log.seek(0, 2) - 8192))
                 lines = log.read().decode("utf-8", errors="replace").splitlines()
@@ -836,8 +862,8 @@ class CockpitWindow:
                 self.status.set(self.tr("Could not load cockpit file. {error}", error=error))
 
     def save_file(self):
-        selected = next(iter(self.table.selection()), None)
-        if selected is None:
+        entry = self.selected_entry()
+        if entry is None:
             self.status.set(self.tr("Select an aircraft first."))
             return
         chosen = filedialog.asksaveasfilename(parent=self.root, title=self.tr("Save cockpit controls"),
@@ -845,11 +871,27 @@ class CockpitWindow:
                                              filetypes=[(self.tr("Cockpit JSON"), "*.json")])
         if chosen:
             try:
-                entry = next(item for item in self.entries if item.unit_type == selected)
                 cockpit_config.save(cockpit_config.load(entry.path), Path(chosen))
                 self.status.set(self.tr("Saved {unit} to {path}.", unit=entry.unit_type, path=chosen))
             except (OSError, ValueError) as error:
                 self.status.set(self.tr("Could not save cockpit file. {error}", error=error))
+
+    def delete_file(self):
+        entry = self.selected_entry()
+        if entry is None or not entry.custom:
+            return
+        if not messagebox.askyesno(self.tr("Delete cockpit file"),
+                                   self.tr("Permanently delete the custom cockpit map for {unit}?\n\n{path}",
+                                           unit=entry.unit_type, path=entry.path),
+                                   parent=self.root, default=messagebox.NO):
+            return
+        try:
+            entry.path.unlink(missing_ok=True)
+        except OSError as error:
+            self.status.set(self.tr("Could not delete cockpit file. {error}", error=error))
+            return
+        self.status.set(self.tr("Deleted {file}.", file=entry.path.name))
+        self.refresh_entries()
 
     def export_module(self):
         dcs = filedialog.askdirectory(parent=self.root, title=self.tr("Select the DCS World installation"),
@@ -864,6 +906,7 @@ class CockpitWindow:
         self.status.set(self.tr("Exporting {module}…", module=Path(module).name))
         self.export_button.state(["disabled"])
         self.import_button.state(["disabled"])
+        self.update_delete_button()
 
         def work():
             try:

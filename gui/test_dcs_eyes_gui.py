@@ -13,10 +13,11 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from dcs_eyes_gui import (
-    DEFAULTS, EMBER, LINE, Calibration, Device, Layer, Sample, SettingsFile, SettingsWindow, Telemetry,
+    DEFAULTS, EMBER, LINE, Calibration, CockpitWindow, Device, Layer, Sample, SettingsFile, SettingsWindow, Telemetry,
     read_headset_calibration, reset_configuration, settings_mutex, validate_gaze, validate_joystick, validate_keyboard,
 )
-from localization import choose_language, system_language
+import cockpit_config
+from localization import Translator, choose_language, system_language
 from settings_defaults import defaults_path, generate_build_defaults
 
 
@@ -311,6 +312,61 @@ class SilentTelemetry:
 
 
 class WindowTests(unittest.TestCase):
+    def test_cockpit_manager_deletes_only_the_selected_custom_map(self):
+        root = tk.Tk()
+        root.withdraw()
+        window = None
+        try:
+            with tempfile.TemporaryDirectory() as directory:
+                folder = Path(directory)
+                fixture = {
+                    "format": "dcs-cockpit-controls/1",
+                    "frame": cockpit_config.export_cockpit.FRAME,
+                    "aircraft": "Test aircraft",
+                    "unit_type": "Test aircraft",
+                    "seats": [{"seat": 1, "eye_point": [0, 0, 0], "cockpit_local_point": [0, 0, 0],
+                               "head_limits": {axis: [-1, 1] for axis in "xyz"}}],
+                    "controls": [{"name": "Test switch", "position": [1, 0, 0], "commands": [1]}],
+                }
+                bundled = folder / cockpit_config.DEFAULTS / "test.json"
+                override = folder / cockpit_config.CUSTOM / "override.json"
+                other = folder / cockpit_config.CUSTOM / "other.json"
+                cockpit_config.save(fixture, bundled)
+                cockpit_config.save(fixture, override)
+                cockpit_config.save({**fixture, "unit_type": "Other aircraft"}, other)
+                window = CockpitWindow(root, folder, Translator("en-US"))
+                self.assertTrue(window.delete_button.instate(["disabled"]))
+
+                window.table.selection_set(fixture["unit_type"])
+                root.update()
+                self.assertFalse(window.delete_button.instate(["disabled"]))
+                with patch("dcs_eyes_gui.messagebox.askyesno", return_value=False):
+                    window.delete_button.invoke()
+                self.assertTrue(override.is_file())
+
+                with patch("dcs_eyes_gui.messagebox.askyesno", return_value=True) as confirm:
+                    window.delete_button.invoke()
+                    self.assertIn(str(override), confirm.call_args.args[1])
+                    self.assertFalse(override.exists())
+                    self.assertTrue(bundled.is_file())
+                    self.assertTrue(other.is_file())
+                    self.assertEqual(window.selected_entry().path, bundled)
+                    self.assertTrue(window.delete_button.instate(["disabled"]))
+                    window.delete_button.invoke()
+                    confirm.assert_called_once()
+
+                window.table.selection_set("Other aircraft")
+                root.update()
+                with patch("dcs_eyes_gui.messagebox.askyesno", return_value=True):
+                    window.delete_button.invoke()
+                self.assertFalse(other.exists())
+                self.assertFalse(window.table.exists("Other aircraft"))
+                self.assertTrue(window.delete_button.instate(["disabled"]))
+        finally:
+            if window is not None:
+                window.close()
+            root.destroy()
+
     def test_setup_guides_the_first_unfinished_step(self):
         root = tk.Tk()
         root.withdraw()

@@ -40,6 +40,8 @@ DCS Eyes saves a successful calibration automatically and shows **Calibrated** i
 
 Use **Advanced → Cockpit behavior** to change either switch, adjust the snap angle, or open **Manage aircraft maps**. You can import a cockpit JSON, export an installed aircraft module, or save a copy of an existing map.
 
+To remove a custom map, select it and choose **Delete selected JSON**. If a bundled map exists for that aircraft, it becomes active again.
+
 ### Recenter the cockpit view
 
 VR recenter starts a new alignment. Markers may briefly disappear, especially during rapid changes in motion. A sustained ground turn, even a slow one, can give a persistent offset after recentering. This is a known limitation.
