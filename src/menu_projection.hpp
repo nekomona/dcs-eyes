@@ -34,9 +34,9 @@ struct MenuSurfaceDebug {
     std::array<MenuLayerDebug, 6> rows{};
     std::size_t row_count{};
     uint32_t projection_count{}, quad_count{}, cylinder_count{}, other_count{};
-    bool menu_hook{}, loadout_hook{}, override_held{}, map_shortcut_active{}, ambiguous{};
+    bool menu_hook{}, override_active{}, ambiguous{};
     enum class Mapping {
-        waiting, cockpit, menu_angular, loadout_angular, surface, surface_missed, waiting_for_head, pause_angular, map_angular,
+        waiting, cockpit, menu_angular, surface, surface_missed, waiting_for_head, pause_angular, panel_angular,
     };
     Mapping mapping{Mapping::waiting};
 

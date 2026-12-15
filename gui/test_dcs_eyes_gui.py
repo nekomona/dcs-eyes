@@ -162,11 +162,21 @@ class TelemetryTests(unittest.TestCase):
 
     def test_snapshot_decodes_optional_menu_mapping(self):
         for value, expected in (("surface", "surface"), ("projection", "projection"), ("legacy", "legacy"),
+                                ("panel", "panel"), ("loadout", None), ("map", None),
                                 ("unknown", None), (None, None), ([], None)):
             with self.subTest(mapping=value):
                 sample = Sample.decode(json.dumps({**PAYLOAD, "view": "menu", "menu_mapping": value}))
                 self.assertEqual(sample.menu_mapping, expected)
                 self.assertEqual(sample.view, "menu")
+
+    def test_snapshot_decodes_optional_openxr_gaze_status(self):
+        self.assertIsNone(Sample.decode(json.dumps(PAYLOAD)).eye_gaze_interaction)
+        for value in ("not_detected", "unavailable", "waiting", "available"):
+            with self.subTest(status=value):
+                sample = Sample.decode(json.dumps({**PAYLOAD, "eye_gaze_interaction": value}))
+                self.assertEqual(sample.eye_gaze_interaction, value)
+        sample = Sample.decode(json.dumps({**PAYLOAD, "eye_gaze_interaction": []}))
+        self.assertIsNone(sample.eye_gaze_interaction)
 
     def test_snapshot_decodes_cockpit_snap(self):
         absent = Sample.decode(json.dumps(PAYLOAD))
@@ -335,11 +345,14 @@ class WindowTests(unittest.TestCase):
                     read_layer.return_value = layer
                     window.refresh_deployment()
                     expect("connect")
-                    sample = Sample.decode(json.dumps(PAYLOAD))
+                    self.assertEqual(window.eye_gaze_label.winfo_manager(), "")
+                    sample = Sample.decode(json.dumps({**PAYLOAD, "eye_gaze_interaction": "available"}))
                     telemetry.samples = (sample,)
                     root.after_cancel(window.live_job)
                     window.update_live()
                     expect("bindings")
+                    self.assertEqual(window.eye_gaze_label.winfo_manager(), "pack")
+                    self.assertEqual(window.eye_gaze_status.get(), "OpenXR Gaze Interaction · Detected and available")
                     for name, key in (("Toggle", "Ctrl+F8"), ("LeftClick", "F9"), ("RightClick", "F10")):
                         window.bindings[name].key.set(key)
                     window.select_device(window.bindings["MenuRecenter"], GUID)
@@ -450,10 +463,17 @@ class WindowTests(unittest.TestCase):
                     self.assertEqual(window.gaze[key].get(), DEFAULTS["Gaze", key], key)
                 window.gaze["HeadDragGain"].set("1.4")
                 window.gaze["HeadScrollGain"].set("18")
+                window.show_gaze_target_in_vr.set(True)
+                window.menu_override_toggle.set(True)
                 window.save_settings()
-                self.assertEqual(SettingsFile.read(config).get("Gaze", "HeadDragGain", None), "1.4")
-                self.assertEqual(SettingsFile.read(config).get("Gaze", "HeadScrollGain", None), "18")
-                self.assertFalse(SettingsFile.read(config).has_section("Calibration"))
+                document = SettingsFile.read(config)
+                for key, value in (("HeadDragGain", "1.4"), ("HeadScrollGain", "18"), ("ShowGazeTargetInVr", "1"),
+                                   ("MenuOverrideToggle", "1")):
+                    self.assertEqual(document.get("Gaze", key, None), value, key)
+                self.assertFalse(document.has_section("Calibration"))
+                window.load_settings()
+                self.assertTrue(window.show_gaze_target_in_vr.get())
+                self.assertTrue(window.menu_override_toggle.get())
 
                 write_fit(config, "1.3", "0.95", "0.03")
                 window.gaze["CockpitSnapGainY"].set("1.25")
@@ -662,10 +682,25 @@ class WindowTests(unittest.TestCase):
         try:
             with tempfile.TemporaryDirectory() as directory:
                 path = Path(directory) / "dcs-eyes.ini"
-                path.write_text("[Bindings]\nToggleJoystick=1:7\n[Gaze]\nOffsetX=0.2\n[Custom]\nUnknown=keep\n",
+                path.write_text("[Bindings]\nToggleJoystick=1:7\nMapViewKey=F10\nMapViewJoystick=1:2\n"
+                                "CockpitViewKey=F1\nCockpitViewJoystick=1:3\n"
+                                "[Gaze]\nOffsetX=0.2\nMenuDepthCorrection=1\nMenuDepthGainPerMetre=0.65\n"
+                                "LoadoutMenuScaleX=1.1\nLoadoutMenuScaleY=1.2\nMapMenuScaleX=1.3\nMapMenuScaleY=1.4\n"
+                                "[gaze]\nmapmenuscaley=1.5\n[Custom]\nUnknown=keep\nMapViewKey=keep\n",
                                 encoding="ascii")
                 telemetry = SilentTelemetry()
                 window = SettingsWindow(root, path, telemetry)
+                window.save_settings()
+                saved = SettingsFile.read(path)
+                for section, keys in (("Bindings", ("MapViewKey", "MapViewJoystick", "CockpitViewKey", "CockpitViewJoystick")),
+                                      ("Gaze", ("MenuDepthCorrection", "MenuDepthGainPerMetre", "LoadoutMenuScaleX",
+                                                "LoadoutMenuScaleY", "MapMenuScaleX", "MapMenuScaleY"))):
+                    fields = {key for _, key, _ in saved.section_entries(section)}
+                    for key in keys:
+                        self.assertNotIn(key.casefold(), fields)
+                        self.assertNotIn((section, key), DEFAULTS)
+                self.assertEqual(saved.get("Custom", "MapViewKey", None), "keep")
+                self.assertEqual(saved.get("Bindings", "ToggleJoystick", None), "1:7")
                 sample = Sample.decode(json.dumps(PAYLOAD))
                 window.update_devices(sample.devices)
                 window.show_sample(sample)
@@ -697,7 +732,8 @@ class WindowTests(unittest.TestCase):
                                   "depth_state": "active", "depth_metres": 1.25}
                         window.show_sample(Sample.decode(json.dumps(active)))
                         self.assertEqual(window.view_status.get(), label)
-                        depth = "Menu surface depth · 1.25 m" if mapping == "surface" else "Stereo depth estimate · 1.25 m"
+                        depth = ("Menu surface depth · 1.25 m" if mapping == "surface"
+                                 else "Stereo depth is unavailable in this view.")
                         self.assertEqual(window.depth_status.get(), depth)
                 miss = {**PAYLOAD, "view": "menu", "menu_mapping": "surface", "depth_state": "waiting", "target": None}
                 window.show_sample(Sample.decode(json.dumps(miss)))
@@ -783,7 +819,7 @@ class WindowTests(unittest.TestCase):
                 self.assertIsNone(result.get("Gaze", "ShowCockpitDepthInVr", None))
                 self.assertFalse(window.show_menu_surfaces_in_vr.get())
                 self.assertIsNone(result.get("Gaze", "ShowMenuSurfacesInVr", None))
-                window.bindings["MapView"].key.set("F10")
+                window.bindings["MenuOverride"].key.set("F6")
                 window.gaze["PauseMenuScaleY"].set("1.65")
                 window.show_depth_in_vr.set(True)
                 window.show_menu_surfaces_in_vr.set(True)
@@ -792,7 +828,7 @@ class WindowTests(unittest.TestCase):
                 self.assertEqual(result.get("Gaze", "ShowCockpitDepthInVr", ""), "1")
                 self.assertEqual(result.get("Gaze", "ShowMenuSurfacesInVr", ""), "1")
                 self.assertEqual(result.get("Gaze", "PauseMenuScaleY", ""), "1.65")
-                self.assertEqual(result.get("Bindings", "MapViewKey", ""), "F10")
+                self.assertEqual(result.get("Bindings", "MenuOverrideKey", ""), "F6")
                 self.assertIsNone(result.get("Gaze", "CockpitDepthCorrection", None))
                 window.show_depth_in_vr.set(False)
                 window.show_menu_surfaces_in_vr.set(False)

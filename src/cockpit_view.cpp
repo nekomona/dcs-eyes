@@ -1,6 +1,6 @@
 #include "cockpit_view.hpp"
 
-#include "cockpit_snap.hpp"
+#include "cockpit_catalog.hpp"
 
 #include <windows.h>
 
@@ -60,14 +60,14 @@ const LuaApi& lua_api() noexcept {
     return api;
 }
 
-std::string_view lua_string(lua_State* state) noexcept {
+std::string_view lua_string(lua_State* state, int index = 1) noexcept {
     const auto& api = lua_api();
     constexpr int lua_tstring = 4;
-    if (!api.type || !api.to_string || api.type(state, 1) != lua_tstring) {
+    if (!api.type || !api.to_string || api.type(state, index) != lua_tstring) {
         return {};
     }
     std::size_t size{};
-    const auto* value = api.to_string(state, 1, &size);
+    const auto* value = api.to_string(state, index, &size);
     return value ? std::string_view(value, size) : std::string_view{};
 }
 
@@ -95,7 +95,7 @@ bool read_vector(std::string_view& payload, std::array<double, 3>& vector) noexc
     });
 }
 
-std::shared_ptr<const CockpitViewSample> read_sample(std::string_view payload, std::int64_t received_counter) {
+std::shared_ptr<const CockpitViewSample> read_sample(std::string_view payload, std::string_view extra) {
     const auto aircraft = next_field(payload);
     if (aircraft.empty() || aircraft.size() > max_aircraft_name_size ||
         std::any_of(aircraft.begin(), aircraft.end(), [](unsigned char character) {
@@ -105,9 +105,17 @@ std::shared_ptr<const CockpitViewSample> read_sample(std::string_view payload, s
     }
 
     CockpitViewSample sample;
-    sample.received_counter = received_counter;
+    std::uint64_t sequence{};
+    double model_time{};
+    if (!extra.empty() && extra.size() < 512 && read_number(extra, sequence) &&
+        read_number(extra, model_time) && std::isfinite(model_time) &&
+        read_number(extra, sample.pair_interval) && sample.pair_interval > 0 && sample.pair_interval < 0.1 &&
+        read_vector(extra, sample.previous_position) && read_vector(extra, sample.previous_attitude) && extra.empty()) {
+        sample.pair_sequence = sequence;
+    }
+    std::array<double, 3> current_attitude;
     if (!read_number(payload, sample.seat) || sample.seat < -1 ||
-        !read_vector(payload, sample.aircraft_position) || !read_vector(payload, sample.attitude) ||
+        !read_vector(payload, sample.aircraft_position) || !read_vector(payload, current_attitude) ||
         !read_vector(payload, sample.camera_position) || !read_vector(payload, sample.camera_forward) ||
         !read_vector(payload, sample.camera_up) || !read_vector(payload, sample.camera_right)) {
         return {};
@@ -148,7 +156,7 @@ std::string_view read_issue(std::string_view payload) noexcept {
     return "The DCS hook sent an invalid cockpit sample.";
 }
 
-void receive_sample(std::string_view payload) {
+void receive_sample(std::string_view payload, std::string_view extra) {
     if (payload.empty()) {
         std::lock_guard lock(view.mutex);
         view.snapshot = {};
@@ -165,35 +173,15 @@ void receive_sample(std::string_view payload) {
     CockpitViewSnapshot snapshot;
     snapshot.received = Clock::now();
     if (!payload.empty() && !payload.starts_with('!') && payload.back() != separator) {
-        LARGE_INTEGER counter{};
-        QueryPerformanceCounter(&counter);
-        snapshot.sample = read_sample(payload, counter.QuadPart);
+        snapshot.sample = read_sample(payload, extra);
     }
-    bool outside_seat{};
     if (!snapshot.sample) {
         snapshot.issue = read_issue(payload);
-    } else {
-        const auto registration = register_cockpit_camera(*snapshot.sample);
-        if (registration.pose && registration.issue.empty()) {
-            snapshot.last_in_seat = snapshot.sample;
-            snapshot.last_in_seat_received = snapshot.received;
-        } else {
-            outside_seat = registration.pose.has_value();
-        }
     }
 
     std::lock_guard lock(view.mutex);
     if (!view.requested || view.generation != generation) {
         return;
-    }
-    const auto& previous = view.snapshot;
-    if (outside_seat && previous.last_in_seat &&
-        snapshot.received - previous.received <= max_sample_age &&
-        snapshot.sample->aircraft == previous.last_in_seat->aircraft &&
-        snapshot.sample->model == previous.last_in_seat->model &&
-        snapshot.sample->seat == previous.last_in_seat->seat) {
-        snapshot.last_in_seat = previous.last_in_seat;
-        snapshot.last_in_seat_received = previous.last_in_seat_received;
     }
     view.snapshot = std::move(snapshot);
 }
@@ -247,7 +235,8 @@ extern "C" __declspec(dllexport) int __cdecl dcs_eyes_cockpit_view_enabled(lua_S
         return 0;
     }
     api.push_string(state, buffer, static_cast<std::size_t>(result.ptr - buffer));
-    return 1;
+    api.push_string(state, "pair", 4);
+    return 2;
 }
 
 extern "C" __declspec(dllexport) int __cdecl dcs_eyes_cockpit_arguments(lua_State* state) noexcept {
@@ -309,7 +298,7 @@ extern "C" __declspec(dllexport) int __cdecl dcs_eyes_submit_cockpit_view(lua_St
     const auto payload = lua_string(state);
     if (payload.data()) {
         try {
-            receive_sample(payload);
+            receive_sample(payload, lua_string(state, 2));
         } catch (...) {
             // Keep exceptions from crossing the Lua C API boundary.
         }

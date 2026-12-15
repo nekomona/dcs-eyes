@@ -27,7 +27,7 @@ To build the standalone EXE, install PyInstaller in the CMake Python environment
 
 Edit [dcs-eyes-defaults.json](dcs-eyes-defaults.json) to change the defaults for a build. CMake generates the installer INI and the native layer's fallback values from it. The standalone EXE includes the JSON for the GUI and **Reset config**. Installed users continue to edit `dcs-eyes.ini`, and upgrades keep saved settings.
 
-The [Windows workflow](.github/workflows/windows.yml) runs the tests and uploads the EXE for pull requests, pushes to `main`, and manual runs. Push a `v<version>` tag matching `project(DcsEyes VERSION ...)` in `CMakeLists.txt` to publish the EXE on GitHub Releases. Increment `DCS_EYES_LAYER_VERSION` with a new installable version so the GUI offers an update.
+The Windows workflow runs the tests and uploads the EXE for pull requests, pushes to `main`, and manual runs. To publish the EXE on GitHub Releases, push an annotated `v<version>` tag that matches `project(DcsEyes VERSION ...)` in `CMakeLists.txt`. The tag annotation becomes the release notes. Increment `DCS_EYES_LAYER_VERSION` with a new installable version so the GUI offers an update. [Windows workflow](.github/workflows/windows.yml)
 
 With MinGW-w64 and Ninja on `PATH`, replace the configure command with `cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release`.
 
@@ -85,7 +85,7 @@ With gaze off, hold the right mouse binding or physical RMB and turn right for w
 
 When DCS submits a separate 2D menu canvas, the layer intersects the gaze ray with its actual position and shape. This works with a shared canvas or matching left and right eye layers. In a mixed frame, a hit on a menu canvas above the cockpit uses the canvas coordinates and depth. Gaze outside those canvases uses cockpit mapping. The DCS pause hook selects menu mapping and uses the angular fallback when no separate canvas is available. [OpenXR frame layers](https://registry.khronos.org/OpenXR/specs/1.1/man/html/XrFrameEndInfo.html)
 
-The Rearming and Refueling dialog uses menu mapping when DCS exposes its visibility to the Saved Games hook or submits a recognizable 2D panel. If the dialog is drawn into the cockpit image and the visibility signal is unavailable, assign **Hold menu mapping** under **Advanced → Menu shortcuts** and hold that binding while using the dialog. Releasing the binding restores cockpit mapping.
+Under **Advanced → Menu mapping**, bind **Menu mapping override** for in-mission panels whose cursor ignores head movement. Hold the binding while using the panel, or enable **Toggle menu mapping instead of holding**.
 
 For angular menu mapping, the plugin anchors the menu heading to the first tracked headset heading in the OpenXR LOCAL reference space. Head turns move the gaze relative to this heading, including when a cockpit menu is drawn into the stereo images. In DCS, find **Recenter VR Headset** under **Controls → UI Layer**. Assign the same key or joystick button to **Recenter VR menus** under **Setup → Mouse controls** and select **Save changes**. Pressing that input in DCS resets the menu heading from the current headset direction. Diagnostics shows which menu mapping is active. If your settings still show `NumPad5` from v1.6.2, change it to `LWin+C` or to your DCS binding.
 
@@ -93,7 +93,7 @@ The cockpit mapping uses headset-relative gaze so DCS supplies the head turn. It
 
 ### Stereo depth correction
 
-**Stereo depth correction** is enabled by default for the cockpit and for menus drawn into a stereo projection. Change it under **Advanced → Cockpit behavior** and select **Save changes**. The `CockpitDepthCorrection=0` or `1` key under `[Gaze]` controls the switch. The submitted menu canvas provides its own depth regardless of this setting.
+Cockpit **Stereo depth correction** is enabled by default. Change it under **Advanced → Cockpit behavior** and select **Save changes**. The `CockpitDepthCorrection=0` or `1` key under `[Gaze]` controls the switch.
 
 The layer estimates the distance to a surface along your gaze by matching small regions from the two rendered OpenXR eye views. It uses the matched point to aim from the headset center and preserves the one-metre reference of the headset calibration. DCS exposes a terrain raycast through its scripting API. Cockpit clicking still uses the game's normal mouse input. [DCS scripting terrain API](https://www.digitalcombatsimulator.com/en/support/faq/1257/) · [OpenXR projection views](https://registry.khronos.org/OpenXR/specs/1.1/man/html/XrCompositionLayerProjectionView.html)
 
@@ -102,6 +102,12 @@ The live preview shows the estimated distance in metres when a match is active. 
 Under **Diagnostics → Headset overlays**, select **Show depth in VR** and save to see the estimated distance on a small panel to the right of the center of your headset view. The panel indicates when depth is pending or unavailable. It works with cursor correction off and hides in menus and during gaze calibration. This switch defaults off and is saved as `ShowCockpitDepthInVr=0` or `1` under `[Gaze]`.
 
 ### Cockpit snapping
+
+Cockpit snapping uses paired camera registration. The Saved Games hook pairs the current camera with the preceding aircraft position and attitude. Install the matching hook and layer together. DCS must allow ownship export for the session. While the layer waits for reliable pairs, gaze aiming is available without snapping.
+
+For fine tuning, the optional `[Gaze]` key `CursorWaitWeight` accepts 0–1 (default `0.5`). It blends two projections of the same snapped point: 0 uses the requested application view and 1 the fresh frame wait when both are valid. The midpoint reduced visible lead/lag in testing; small alternating cursor errors can remain when turning your head. This setting does not change gaze calibration or the snap radius.
+
+Recentering during a sustained ground turn can leave all markers offset. Wait until the turn has ended, preferably while stopped, then recenter again in your normal seated position. Check alignment before using snap. See the [user guide](docs/USER-GUIDE.en-US.md#aim-at-cockpit-controls).
 
 Use **Advanced → Manage aircraft maps** to see the active aircraft maps. **Load or update JSON** accepts the exporter’s `controls.json` format, and **Save selected JSON as** saves a copy to edit or share. **Export DCS module** reads the selected aircraft’s local Lua files, EDM model and seat definitions. Select the DCS installation first, then the aircraft’s module folder under the installation or a Saved Games profile.
 
@@ -115,11 +121,11 @@ Use **Snap X gain** and **Snap Y gain** to tune how far the snapped cursor moves
 
 **Show snapping points in VR**, under **Diagnostics → Headset overlays**, works independently of snapping. Cyan dots mark nearby controls at their modeled positions, and a green ring marks the selected control. A magenta cross shows the unsnapped aim at the estimated scene depth or the range of a nearby mapped control. The cross is hidden when neither depth is available. Each marker occupies a small stereo quad at its own depth. The overlay prioritizes markers near the aim within the OpenXR layer limit. Snapping still considers the full control map. The markers hide in menus and during gaze calibration. The live preview displays the selected control's name or the reason cockpit data is unavailable.
 
-If the headset shows only the magenta cross, check **Cockpit snap** under **Diagnostics → Live status**. It reports the candidate count or the stage that stopped the points from loading. The layer also records `DCS_EYES_SNAP` lines in `%LOCALAPPDATA%\DcsEyes\dcs-eyes.log`. Each line includes the UTC timestamp, plugin version, DCS process ID, and elapsed milliseconds since logging began. `DCS_EYES_MISSION` marks mission starts and stops. In multiplayer, both the DCS camera and aircraft pose require the server to allow ownship export. Single-player reads the local pose directly.
+If the headset shows only the magenta cross, check **Cockpit snap** under **Diagnostics → Live status**. It reports the candidate count or the stage that stopped the points from loading. The layer also records `DCS_EYES_SNAP` lines in `%LOCALAPPDATA%\DcsEyes\dcs-eyes.log`. Each line includes the UTC timestamp, plugin version, DCS process ID, and elapsed milliseconds since logging began. `DCS_EYES_MISSION` marks mission starts and stops. In multiplayer, the server must allow ownship export.
 
-Cockpit tracking follows live OpenXR head motion from the same seat reference at rest, while taxiing, and in flight. A delayed DCS camera report can account for consistent sideways and vertical motion of the simulated camera while the headset is steady. For a fresh airborne start, the layer samples visible mapped controls from the Direct3D 11 stereo images. Standard gaze aiming remains available while the layer measures the cockpit. Four consistent control measurements can correct the fore/aft eye position at constant speed, even with stereo gaze correction turned off. After that, consistent timing-aligned camera samples in straight flight can refine the eye height. The measured registration survives a brief loss of cockpit data or OpenXR focus for the same aircraft model and seat. After the VR recenter binding is released, snapping resumes once a fresh camera pose registers to the cockpit. The log records raw and applied eye offsets, estimated camera delay, headset timing source, and OpenXR frame and session transitions. `mapped_from_stereo` identifies a stereo registration. Stale exports or a camera change inconsistent with head tracking and aircraft motion return the cursor to standard gaze mapping.
+The layer establishes a seat reference from consistent pairs, then applies live OpenXR head position and orientation. After VR recentering or a loss of cockpit or headset tracking, it acquires a fresh reference. A `mapped_direct_p1r1` log line records a successful paired registration and includes the raw and applied eye offsets.
 
-The Saved Games view hook reads the current cockpit camera through DCS's ownship export interface. When the current camera or seat is unavailable, the cursor uses the standard gaze mapping. Hidden controls and controls that move more than 1 cm require their live draw argument values. The matching relies on the supplied model positions and their aircraft/seat registration. The snapping overlay defaults off. The `[Gaze]` keys are `CockpitSnap`, `CockpitSnapDegrees`, and `ShowCockpitSnapInVr`. [DCS export interface](https://github.com/Zaretto/acEFM/blob/master/DCS-API/DCS_ControlAPI.md#luaexport-api-exportlo)
+The Saved Games view hook reads the cockpit camera through DCS's ownship export interface. Hidden controls and controls that move more than 1 cm require their live draw argument values. The matching relies on the supplied model positions and their aircraft/seat registration. The snapping overlay defaults off. The `[Gaze]` keys are `CockpitSnap`, `CockpitSnapDegrees`, and `ShowCockpitSnapInVr`. [DCS export interface](https://github.com/Zaretto/acEFM/blob/master/DCS-API/DCS_ControlAPI.md#luaexport-api-exportlo)
 
 Keyboard and joystick bindings start unassigned. Under **Setup → Mouse controls**, use **Record key**, **Record stick**, or enter a binding manually. **Clear** removes both bindings for that action when you save.
 
@@ -129,7 +135,7 @@ Keyboard and joystick bindings start unassigned. Under **Setup → Mouse control
 | Left mouse button | `LeftClickKey` | `LeftClickJoystick` |
 | Right mouse button | `RightClickKey` | `RightClickJoystick` |
 | Recenter menu | `MenuRecenterKey` | `MenuRecenterJoystick` |
-| Hold menu mapping | `MenuOverrideKey` | `MenuOverrideJoystick` |
+| Menu mapping override | `MenuOverrideKey` | `MenuOverrideJoystick` |
 
 You can also edit `%LOCALAPPDATA%\DcsEyes\dcs-eyes.ini` directly. Under `[Bindings]`, use `A` through `Z`, `0` through `9`, `NumPad0` through `NumPad9`, `F1` through `F24`, `0xNN` Windows virtual-key codes, or `none`. Add `Ctrl+`, `Alt+`, `Shift+`, `LWin+`, `RWin+`, or `Win+` before a key. `Win+` accepts either Windows key. The layer observes the bindings while DCS has focus. Share the recenter binding with DCS and use free assignments for the other actions.
 

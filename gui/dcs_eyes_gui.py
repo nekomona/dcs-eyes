@@ -35,9 +35,7 @@ ACTIONS = (
     ("Left click", "LeftClick"),
     ("Right click", "RightClick"),
     ("Recenter VR menus", "MenuRecenter"),
-    ("Hold menu mapping", "MenuOverride"),
-    ("Open F10 map", "MapView"),
-    ("Return to cockpit", "CockpitView"),
+    ("Menu mapping override", "MenuOverride"),
 )
 SETUP_ACTIONS = ACTIONS[:4]
 GAZE_FIELDS = (
@@ -51,14 +49,15 @@ GAZE_FIELDS = (
     ("Head drag gain", "HeadDragGain", 0.01, 10.0),
     ("Head scroll gain", "HeadScrollGain", 0.01, 120.0),
 )
-PANEL_FIELDS = (
+PAUSE_MENU_FIELDS = (
     ("Pause menu X scale", "PauseMenuScaleX", 0.1, 10.0),
     ("Pause menu Y scale", "PauseMenuScaleY", 0.1, 10.0),
-    ("Loadout X scale", "LoadoutMenuScaleX", 0.1, 10.0),
-    ("Loadout Y scale", "LoadoutMenuScaleY", 0.1, 10.0),
-    ("F10 map X scale", "MapMenuScaleX", 0.1, 10.0),
-    ("F10 map Y scale", "MapMenuScaleY", 0.1, 10.0),
 )
+RETIRED_SETTINGS = {
+    "Bindings": ("MapViewKey", "MapViewJoystick", "CockpitViewKey", "CockpitViewJoystick"),
+    "Gaze": ("LoadoutMenuScaleX", "LoadoutMenuScaleY", "MapMenuScaleX", "MapMenuScaleY",
+             "MenuDepthCorrection", "MenuDepthGainPerMetre"),
+}
 CALIBRATION_SECTION = "Calibration"
 LEGACY_CALIBRATION = "dcs-eyes-calibration.ini"
 CALIBRATION_FIELDS = (
@@ -72,6 +71,8 @@ CALIBRATION_KEYS = {"version"} | {key.casefold() for _, key, *_ in CALIBRATION_F
 COCKPIT_DEPTH_SETTING = ("Gaze", "CockpitDepthCorrection")
 SHOW_COCKPIT_DEPTH_SETTING = ("Gaze", "ShowCockpitDepthInVr")
 SHOW_MENU_SURFACES_SETTING = ("Gaze", "ShowMenuSurfacesInVr")
+SHOW_GAZE_TARGET_SETTING = ("Gaze", "ShowGazeTargetInVr")
+MENU_OVERRIDE_TOGGLE_SETTING = ("Gaze", "MenuOverrideToggle")
 COCKPIT_SNAP_SETTING = ("Gaze", "CockpitSnap")
 COCKPIT_SNAP_DEGREES_SETTING = ("Gaze", "CockpitSnapDegrees")
 SHOW_COCKPIT_SNAP_SETTING = ("Gaze", "ShowCockpitSnapInVr")
@@ -217,11 +218,15 @@ class SettingsFile:
                 if separator:
                     yield index, key.strip().casefold(), value
 
-    def replace_fields(self, section, fields):
+    def remove_fields(self, section, fields):
         keys = {key.casefold() for key in fields}
         indices = [index for index, key, _ in self.section_entries(section) if key in keys]
         for index in reversed(indices):
             del self.lines[index]
+        return len(indices)
+
+    def replace_fields(self, section, fields):
+        self.remove_fields(section, fields)
         for key, value in fields.items():
             self.set(section, key, value)
 
@@ -523,6 +528,7 @@ class Sample:
     snap_candidates: Optional[int] = None
     config_path: Optional[str] = None
     plugin_version: Optional[str] = None
+    eye_gaze_interaction: Optional[str] = None
 
     @classmethod
     def decode(cls, data):
@@ -532,11 +538,16 @@ class Sample:
         devices = tuple(device for item in fields.get("devices", ()) if (device := Device.decode(item)) is not None)
         view = fields.get("view")
         menu_mapping = fields.get("menu_mapping")
-        if menu_mapping not in ("surface", "projection", "legacy", "pause", "loadout", "map"):
+        if menu_mapping not in ("surface", "projection", "legacy", "pause", "panel"):
             menu_mapping = None
+        eye_gaze = fields.get("eye_gaze_interaction")
+        if eye_gaze not in ("not_detected", "unavailable", "waiting", "available"):
+            eye_gaze = None
         depth_state = fields.get("depth_state")
         if depth_state not in ("off", "menu", "waiting", "unavailable", "active"):
             depth_state = None
+        if view == "menu" and menu_mapping != "surface" and depth_state in ("waiting", "unavailable", "active"):
+            depth_state = "menu"
         depth_metres = None
         distance = fields.get("depth_metres")
         if depth_state == "active" and type(distance) in (float, int):
@@ -568,7 +579,8 @@ class Sample:
                    Calibration.decode(fields.get("calibration")), depth_state, depth_metres, menu_mapping,
                    snap_state, snap_control, snap_issue, snap_candidates,
                    fields.get("config_path") if isinstance(fields.get("config_path"), str) else None,
-                   fields.get("plugin_version") if isinstance(fields.get("plugin_version"), str) else None)
+                   fields.get("plugin_version") if isinstance(fields.get("plugin_version"), str) else None,
+                   eye_gaze)
 
 
 class Telemetry:
@@ -906,6 +918,8 @@ class SettingsWindow:
         self.cockpit_depth_correction = tk.BooleanVar(value=setting_enabled(DEFAULTS[COCKPIT_DEPTH_SETTING]))
         self.show_depth_in_vr = tk.BooleanVar(value=setting_enabled(DEFAULTS[SHOW_COCKPIT_DEPTH_SETTING]))
         self.show_menu_surfaces_in_vr = tk.BooleanVar(value=setting_enabled(DEFAULTS[SHOW_MENU_SURFACES_SETTING]))
+        self.show_gaze_target_in_vr = tk.BooleanVar(value=setting_enabled(DEFAULTS[SHOW_GAZE_TARGET_SETTING]))
+        self.menu_override_toggle = tk.BooleanVar(value=setting_enabled(DEFAULTS[MENU_OVERRIDE_TOGGLE_SETTING]))
         self.cockpit_snap = tk.BooleanVar(value=setting_enabled(DEFAULTS[COCKPIT_SNAP_SETTING]))
         self.cockpit_snap_degrees = tk.StringVar(value=DEFAULTS[COCKPIT_SNAP_DEGREES_SETTING])
         self.show_cockpit_snap = tk.BooleanVar(value=setting_enabled(DEFAULTS[SHOW_COCKPIT_SNAP_SETTING]))
@@ -921,6 +935,7 @@ class SettingsWindow:
         self.calibration_status = tk.StringVar()
         self.recording_status = tk.StringVar(value=self.tr("Start DCS in VR to record a joystick button."))
         self.connection_status = tk.StringVar(value=self.tr("Waiting for DCS"))
+        self.eye_gaze_status = tk.StringVar()
         self.activity_status = tk.StringVar(value=self.tr("Live data is unavailable"))
         self.view_status = tk.StringVar()
         self.depth_status = tk.StringVar()
@@ -975,7 +990,7 @@ class SettingsWindow:
         self.active_page = None
         for title, description, build in (
             ("Setup", "Get DCS Eyes ready and choose how you’ll control the cursor.", self.build_setup),
-            ("Advanced", "Fine-tune the cursor, menu shortcuts, and headset calibration.", self.build_advanced),
+            ("Advanced", "Fine-tune the cursor, menu mapping, and headset calibration.", self.build_advanced),
             ("Diagnostics", "Check tracking, see what the cursor is doing, and turn on headset overlays.", self.build_diagnostics),
         ):
             button = ttk.Button(navigation, text=self.tr(title), style="Nav.TButton",
@@ -1150,6 +1165,8 @@ class SettingsWindow:
         ttk.Label(connection, textvariable=self.connection_status, style="Card.TLabel").pack(anchor="w")
         ttk.Label(connection, text=self.tr("Launch DCS in OpenXR VR with Use Mouse enabled in its VR settings."),
                   style="Muted.Card.TLabel", wraplength=590).pack(anchor="w", pady=(3, 0))
+        self.eye_gaze_label = ttk.Label(connection, textvariable=self.eye_gaze_status,
+                                       style="Muted.Card.TLabel", wraplength=590)
 
         controls = self.section(page, "Mouse controls", "bindings")
         self.build_bindings(controls, SETUP_ACTIONS, required=True)
@@ -1164,7 +1181,7 @@ class SettingsWindow:
         instructions = (
             "Put on the headset, focus DCS, and tap Gaze control to turn it on.",
             "Hold both click bindings for 3 seconds. Release them when the first dot appears.",
-            "Look steadily at each of the nine dots until the tone. DCS Eyes saves the result automatically.",
+            "Follow each cyan dot as it shrinks. Keep looking at the small center until the tone.",
         )
         for index, instruction in enumerate(instructions, 1):
             ttk.Label(calibration, text=f"{index}. {self.tr(instruction)}", style="Card.TLabel", wraplength=590).pack(
@@ -1211,15 +1228,15 @@ class SettingsWindow:
             ttk.Button(feedback, text=self.tr("Refresh joysticks"), command=self.refresh_devices).pack(side="right")
 
     def build_advanced(self, page):
-        menu = self.section(page, "Menu shortcuts")
+        menu = self.section(page, "Menu mapping")
         self.build_bindings(menu, ACTIONS[4:])
-        ttk.Label(menu, text=self.tr("Match your DCS shortcuts for the F10 map and return to cockpit."),
+        ttk.Checkbutton(menu, text=self.tr("Toggle menu mapping instead of holding"), variable=self.menu_override_toggle,
+                        style="Card.TCheckbutton").pack(anchor="w", pady=(4, 0))
+        ttk.Label(menu, text=self.tr("Use the menu override when an in-mission panel ignores head movement."),
                   style="Muted.Card.TLabel", wraplength=590).pack(anchor="w", pady=(4, 0))
-
-        panels = self.section(page, "In-mission panels")
-        fields = ttk.Frame(panels, style="Card.TFrame")
+        fields = ttk.Frame(menu, style="Card.TFrame")
         fields.pack(fill="x")
-        for row, (label, key, low, high) in enumerate(PANEL_FIELDS):
+        for row, (label, key, low, high) in enumerate(PAUSE_MENU_FIELDS):
             value = self.gaze[key] = tk.StringVar(value=DEFAULTS["Gaze", key])
             self.add_numeric_field(fields, row, label, value, self.tr("{low:g} to {high:g}", low=low, high=high))
 
@@ -1282,12 +1299,12 @@ class SettingsWindow:
         overlays = self.section(page, "Headset overlays")
         options = ttk.Frame(overlays, style="Card.TFrame")
         options.pack(fill="x")
-        ttk.Checkbutton(options, text=self.tr("Show depth in VR"), variable=self.show_depth_in_vr,
-                        style="Card.TCheckbutton").pack(side="left", padx=(0, 20))
-        ttk.Checkbutton(options, text=self.tr("Show snapping points in VR"), variable=self.show_cockpit_snap,
-                        style="Card.TCheckbutton").pack(side="left", padx=(0, 20))
-        ttk.Checkbutton(options, text=self.tr("Show menu surfaces in VR"), variable=self.show_menu_surfaces_in_vr,
-                        style="Card.TCheckbutton").pack(side="left")
+        for index, (label, variable) in enumerate((
+                ("Show depth in VR", self.show_depth_in_vr), ("Show gaze target in VR", self.show_gaze_target_in_vr),
+                ("Show snapping points in VR", self.show_cockpit_snap),
+                ("Show menu surfaces in VR", self.show_menu_surfaces_in_vr))):
+            ttk.Checkbutton(options, text=self.tr(label), variable=variable, style="Card.TCheckbutton").grid(
+                row=index // 2, column=index % 2, sticky="w", padx=(0, 20), pady=(0, 3))
 
         charts = ttk.Frame(page)
         charts.pack(fill="x", pady=(0, 12))
@@ -1802,6 +1819,8 @@ class SettingsWindow:
         self.cockpit_depth_correction.set(setting_enabled(values[COCKPIT_DEPTH_SETTING]))
         self.show_depth_in_vr.set(setting_enabled(values[SHOW_COCKPIT_DEPTH_SETTING]))
         self.show_menu_surfaces_in_vr.set(setting_enabled(values[SHOW_MENU_SURFACES_SETTING]))
+        self.show_gaze_target_in_vr.set(setting_enabled(values[SHOW_GAZE_TARGET_SETTING]))
+        self.menu_override_toggle.set(setting_enabled(values[MENU_OVERRIDE_TOGGLE_SETTING]))
         self.cockpit_snap.set(setting_enabled(values[COCKPIT_SNAP_SETTING]))
         self.cockpit_snap_degrees.set(values[COCKPIT_SNAP_DEGREES_SETTING])
         self.show_cockpit_snap.set(setting_enabled(values[SHOW_COCKPIT_SNAP_SETTING]))
@@ -1822,6 +1841,8 @@ class SettingsWindow:
         values[COCKPIT_DEPTH_SETTING] = self.cockpit_depth_correction.get()
         values[SHOW_COCKPIT_DEPTH_SETTING] = self.show_depth_in_vr.get()
         values[SHOW_MENU_SURFACES_SETTING] = self.show_menu_surfaces_in_vr.get()
+        values[SHOW_GAZE_TARGET_SETTING] = self.show_gaze_target_in_vr.get()
+        values[MENU_OVERRIDE_TOGGLE_SETTING] = self.menu_override_toggle.get()
         values[COCKPIT_SNAP_SETTING] = self.cockpit_snap.get()
         values[COCKPIT_SNAP_DEGREES_SETTING] = self.cockpit_snap_degrees.get()
         values[SHOW_COCKPIT_SNAP_SETTING] = self.show_cockpit_snap.get()
@@ -1850,12 +1871,14 @@ class SettingsWindow:
                                    if device_key.casefold() in (item.guid.casefold(), item.index)), None)
                     if device is not None and device.buttons and int(button) > device.buttons:
                         raise ValueError(self.tr("{device} reports {count} buttons.", device=device.name, count=device.buttons))
-            for label, field, low, high in (*GAZE_FIELDS, *PANEL_FIELDS):
+            for label, field, low, high in (*GAZE_FIELDS, *PAUSE_MENU_FIELDS):
                 key = "Gaze", field
                 values[key] = validate_gaze(raw[key], low, high, self.tr)
             values[COCKPIT_DEPTH_SETTING] = "1" if raw[COCKPIT_DEPTH_SETTING] else "0"
             values[SHOW_COCKPIT_DEPTH_SETTING] = "1" if raw[SHOW_COCKPIT_DEPTH_SETTING] else "0"
             values[SHOW_MENU_SURFACES_SETTING] = "1" if raw[SHOW_MENU_SURFACES_SETTING] else "0"
+            for key in (SHOW_GAZE_TARGET_SETTING, MENU_OVERRIDE_TOGGLE_SETTING):
+                values[key] = "1" if raw[key] else "0"
             values[COCKPIT_SNAP_SETTING] = "1" if raw[COCKPIT_SNAP_SETTING] else "0"
             values[SHOW_COCKPIT_SNAP_SETTING] = "1" if raw[SHOW_COCKPIT_SNAP_SETTING] else "0"
             label = "Snap angle"
@@ -1876,11 +1899,12 @@ class SettingsWindow:
                     document.set(*pair, value)
                 if calibration_updates:
                     document.replace_fields(CALIBRATION_SECTION, calibration_updates)
-                if updates or calibration_updates:
+                removed = sum(document.remove_fields(section, keys) for section, keys in RETIRED_SETTINGS.items())
+                changed = bool(updates or calibration_updates or removed)
+                if changed:
                     document.save(self.config)
             if self.load_settings():
-                self.settings_status.set(self.tr("Settings saved." if updates or calibration_updates
-                                                 else "There are no changes to save."))
+                self.settings_status.set(self.tr("Settings saved." if changed else "There are no changes to save."))
         except ValueError as error:
             self.settings_status.set(self.tr("{label}. {error}", label=self.tr(label), error=self.tr(str(error))))
         except (OSError, UnicodeError) as error:
@@ -1898,12 +1922,28 @@ class SettingsWindow:
         if self.connection_status.get() != connection:
             self.connection_status.set(connection)
             self.connection_label.configure(style="Connected.Sidebar.TLabel" if connected else "Status.Sidebar.TLabel")
+        if setup_changed:
+            if connected:
+                self.eye_gaze_status.set(self.tr("OpenXR Gaze Interaction · Checking"))
+                self.eye_gaze_label.pack(anchor="w", pady=(3, 0))
+            else:
+                self.eye_gaze_label.pack_forget()
         if status != "Connected":
             self.set_recording_available(False)
         if samples:
             self.last_sample = time.monotonic()
             self.preview_is_live = True
             latest = samples[-1]
+            eye_gaze_labels = {
+                "not_detected": "OpenXR Gaze Interaction · Extension not detected",
+                "unavailable": "OpenXR Gaze Interaction · Detected, unavailable",
+                "waiting": "OpenXR Gaze Interaction · Detected, waiting for tracked gaze",
+                "available": "OpenXR Gaze Interaction · Detected and available",
+            }
+            message = self.tr(eye_gaze_labels.get(latest.eye_gaze_interaction,
+                                                 "OpenXR Gaze Interaction · Status unavailable"))
+            if self.eye_gaze_status.get() != message:
+                self.eye_gaze_status.set(message)
             self.follow_running_layer(latest)
             self.set_recording_available(latest.recording_supported)
             self.source_devices = latest.devices
@@ -1981,7 +2021,7 @@ class SettingsWindow:
                        "cockpit": "Cockpit mapping · Yaw and pitch in the headset view"}
         menu_labels = {"surface": "Menu surface mapping", "projection": "Menu projection mapping",
                        "legacy": "Menu angular fallback", "pause": "Pause menu · Angular mapping",
-                       "loadout": "Loadout · Menu angular mapping", "map": "F10 map · Angular mapping"}
+                       "panel": "In-mission panel · Angular mapping"}
         view_message = view_labels.get(sample.view, "Gaze reference unavailable")
         self.view_status.set(tr(menu_labels.get(sample.menu_mapping, view_message)))
         depth_labels = {"off": "Stereo depth is off.",

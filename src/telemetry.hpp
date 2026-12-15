@@ -17,6 +17,7 @@ struct TelemetrySnapshot {
     bool enabled{};
     bool xr_focused{};
     bool foreground{};
+    std::string_view eye_gaze_interaction{};
     std::string_view view{};
     std::string_view menu_mapping{};
     std::string_view calibration_state{};

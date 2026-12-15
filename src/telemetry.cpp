@@ -297,6 +297,10 @@ void encode(std::string& json, const TelemetrySnapshot& snapshot, const std::vec
     json += snapshot.xr_focused ? "true" : "false";
     json += R"(,"foreground":)";
     json += snapshot.foreground ? "true" : "false";
+    if (!snapshot.eye_gaze_interaction.empty()) {
+        json += R"(,"eye_gaze_interaction":)";
+        append_string(json, snapshot.eye_gaze_interaction);
+    }
     json += R"(,"view":)";
     if (snapshot.view.empty()) {
         json += "null";

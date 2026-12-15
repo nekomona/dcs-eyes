@@ -57,6 +57,7 @@ constexpr COLORREF transparent = RGB(0, 0, 0);
 constexpr COLORREF backdrop = RGB(10, 17, 27);
 constexpr COLORREF muted = RGB(171, 195, 210);
 constexpr COLORREF accent = RGB(81, 223, 249);
+constexpr COLORREF fixation_back = RGB(145, 181, 186);
 constexpr COLORREF success = RGB(102, 227, 163);
 constexpr COLORREF warning = RGB(255, 180, 123);
 constexpr COLORREF track = RGB(49, 66, 81);
@@ -87,6 +88,7 @@ struct VisualState {
     std::array<float, 2> extent;
     std::size_t point;
     CalibrationOverlayPhase phase;
+    int dot_radius;
 
     bool operator==(const VisualState&) const = default;
 };
@@ -224,8 +226,12 @@ public:
         fill(0, 0, width_, height_, transparent);
         if (is_active(visual.phase)) {
             const POINT position = marker(visual.point, visual.extent);
-            const COLORREF color = visual.phase == CalibrationOverlayPhase::feedback ? success : accent;
-            circle(position, 9, color);
+            if (visual.phase == CalibrationOverlayPhase::feedback) {
+                circle(position, 8, success);
+            } else {
+                circle(position, 8, fixation_back);
+                circle(position, visual.dot_radius, accent);
+            }
         } else {
             draw_outcome(visual.phase);
         }
@@ -260,8 +266,9 @@ public:
     const void* paint_menu_debug(const MenuSurfaceDebug& debug, bool rgba) noexcept {
         using Mapping = MenuSurfaceDebug::Mapping;
         constexpr const wchar_t* mappings[]{L"Waiting for gaze", L"Cockpit (headset-relative)",
-            L"Menu angular fallback", L"Loadout angular fallback", L"Menu surface", L"Menu surface (gaze outside)",
-            L"Menu fallback waiting for headset pose", L"Pause menu angular fallback", L"F10 map angular fallback"};
+            L"Menu angular fallback", L"Menu surface", L"Menu surface (gaze outside)",
+            L"Menu fallback waiting for headset pose", L"Pause menu angular fallback",
+            L"In-mission panel angular fallback"};
         constexpr const wchar_t* statuses[]{L"Waiting for gaze", L"Behind scene projection", L"Invalid layer metadata",
             L"Swapchain or image rejected", L"Aspect ratio rejected", L"Pose unavailable", L"No matching eye layer",
             L"Gaze misses surface", L"Candidate", L"Lower priority", L"Selected"};
@@ -278,9 +285,8 @@ public:
                       debug.projection_count, debug.quad_count, debug.cylinder_count, debug.other_count);
         line(text, 58, muted);
         const auto on_off = [](bool value) { return value ? L"on" : L"off"; };
-        std::swprintf(text, std::size(text), L"Menu hook %ls   Loadout hook %ls   Override %ls   Map key %ls",
-                      on_off(debug.menu_hook), on_off(debug.loadout_hook), on_off(debug.override_held),
-                      on_off(debug.map_shortcut_active));
+        std::swprintf(text, std::size(text), L"Menu hook %ls   Override %ls",
+                      on_off(debug.menu_hook), on_off(debug.override_active));
         line(text, 98, muted);
         line(mappings[static_cast<std::size_t>(debug.mapping)], 140,
              debug.mapping == Mapping::surface ? success : warning);
@@ -338,7 +344,8 @@ private:
 
     void circle(POINT middle, int radius, COLORREF color) noexcept {
         SetDCBrushColor(dc_, color);
-        Ellipse(dc_, middle.x - radius, middle.y - radius, middle.x + radius, middle.y + radius);
+        // GDI excludes the right and bottom edges. Keep the raster centered as the dot shrinks.
+        Ellipse(dc_, middle.x - radius, middle.y - radius, middle.x + radius + 1, middle.y + radius + 1);
     }
 
     void shade(int left, int top, int right, int bottom) noexcept {
@@ -593,7 +600,11 @@ public:
         }
         const auto phase = requested.phase == CalibrationOverlayPhase::settling
                                ? CalibrationOverlayPhase::sampling : requested.phase;
-        const VisualState visual{requested.extent, requested.point, phase};
+        // The first second is excluded from the measurement. Reveal the smaller point during that interval.
+        const float progress = std::clamp((requested.progress - 0.15f) / 0.85f, 0.0f, 1.0f);
+        const int radius = requested.phase == CalibrationOverlayPhase::settling
+            ? static_cast<int>(std::lround(std::lerp(8.0f, 2.0f, progress))) : 2;
+        const VisualState visual{requested.extent, requested.point, phase, radius};
         const auto* quad = swapchain_.draw(displayed_ == visual, [&](bool rgba) { return panel_.paint(visual, rgba); });
         if (quad) {
             displayed_ = visual;
@@ -699,20 +710,29 @@ public:
         if (show_picked) {
             append_quad(count, space, view_in_space, *picked, SnapGlyph::picked);
         }
-        if (!count) {
-            return {};
-        }
-        if (!atlas_uploaded_) {
-            GlyphAtlas atlas;
-            atlas_uploaded_ = swapchain_.update(false, [&](bool rgba) { return atlas.paint(rgba); });
-        }
-        return atlas_uploaded_ ? std::span<const XrCompositionLayerQuad>{quads_}.first(count)
+        return count && ensure_atlas() ? std::span<const XrCompositionLayerQuad>{quads_}.first(count)
                                : std::span<const XrCompositionLayerQuad>{};
+    }
+
+    const XrCompositionLayerQuad* draw_gaze_target(XrSpace view, XrVector3f point) noexcept {
+        constexpr XrPosef identity{{0, 0, 0, 1}, {0, 0, 0}};
+        if (view && point.z < 0.0f && set_quad(gaze_quad_, view, identity, point, SnapGlyph::raw) && ensure_atlas()) {
+            return &gaze_quad_;
+        }
+        return nullptr;
     }
 
     bool failed() const noexcept { return swapchain_.failed; }
 
 private:
+    bool ensure_atlas() noexcept {
+        if (!atlas_uploaded_) {
+            GlyphAtlas atlas;
+            atlas_uploaded_ = swapchain_.update(false, [&](bool rgba) { return atlas.paint(rgba); });
+        }
+        return atlas_uploaded_ && !swapchain_.failed;
+    }
+
     struct ScoredPoint {
         XrVector3f point;
         float alignment;
@@ -744,31 +764,39 @@ private:
 
     void append_quad(std::size_t& count, XrSpace space, const XrPosef& view_in_space, XrVector3f point,
                      SnapGlyph glyph) noexcept {
+        if (set_quad(quads_[count], space, view_in_space, point, glyph)) {
+            ++count;
+        }
+    }
+
+    bool set_quad(XrCompositionLayerQuad& quad, XrSpace space, const XrPosef& view_in_space, XrVector3f point,
+                  SnapGlyph glyph) noexcept {
         const auto offset = rotate_direction(view_in_space.orientation, point);
         if (!offset) {
-            return;
+            return false;
         }
         const auto& origin = view_in_space.position;
         const XrVector3f position{origin.x + offset->x, origin.y + offset->y, origin.z + offset->z};
         if (!finite_vector(position)) {
-            return;
+            return false;
         }
         const bool candidate = glyph == SnapGlyph::candidate;
         const float angle = candidate ? 0.75f : 1.2f;
         const float max_size = candidate ? 0.015f : 0.025f;
         const float size = std::min(max_size, -2.0f * point.z * std::tan(angle * std::numbers::pi_v<float> / 360.0f));
-        auto quad = xr_structure<XrCompositionLayerQuad>(XR_TYPE_COMPOSITION_LAYER_QUAD);
+        quad = xr_structure<XrCompositionLayerQuad>(XR_TYPE_COMPOSITION_LAYER_QUAD);
         quad.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
         quad.space = space;
         quad.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
         quad.subImage = {swapchain_.handle(), glyph_rect(glyph), 0};
         quad.pose = {view_in_space.orientation, position};
         quad.size = {size, size};
-        quads_[count++] = quad;
+        return true;
     }
 
     OverlaySwapchain swapchain_;
     std::array<XrCompositionLayerQuad, max_snap_layers> quads_{};
+    XrCompositionLayerQuad gaze_quad_{};
     bool atlas_uploaded_{};
 };
 
@@ -897,6 +925,10 @@ std::span<const XrCompositionLayerQuad> CockpitSnapOverlay::draw(XrSpace space, 
 
 bool CockpitSnapOverlay::failed() const noexcept {
     return state_ && state_->failed();
+}
+
+const XrCompositionLayerQuad* CockpitSnapOverlay::draw_gaze_target(XrSpace view, XrVector3f point_in_view) noexcept {
+    return state_ ? state_->draw_gaze_target(view, point_in_view) : nullptr;
 }
 
 void CockpitSnapOverlay::reset() noexcept {

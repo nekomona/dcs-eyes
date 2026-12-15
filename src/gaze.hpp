@@ -10,7 +10,7 @@
 
 namespace dcs_eyes {
 
-enum class MenuPanel { main, pause, loadout, map };
+enum class MenuPanel { main, pause, manual };
 
 struct GazeSettings {
     float smooth_milliseconds{factory_defaults::SmoothMilliseconds};
@@ -28,12 +28,22 @@ struct GazeSettings {
     float head_drag_gain{factory_defaults::HeadDragGain};
     float head_scroll_gain{factory_defaults::HeadScrollGain}; // Wheel notches per radian of yaw.
     bool show_menu_surfaces_in_vr{factory_defaults::ShowMenuSurfacesInVr};
-    std::array<std::array<float, 2>, 3> panel_scales{{
-        {factory_defaults::PauseMenuScaleX, factory_defaults::PauseMenuScaleY},
-        {factory_defaults::LoadoutMenuScaleX, factory_defaults::LoadoutMenuScaleY},
-        {factory_defaults::MapMenuScaleX, factory_defaults::MapMenuScaleY},
-    }};
+    std::array<float, 2> pause_menu_scale{factory_defaults::PauseMenuScaleX, factory_defaults::PauseMenuScaleY};
+    bool show_gaze_target_in_vr{factory_defaults::ShowGazeTargetInVr};
+    float cursor_wait_weight{0.5f};
 };
+
+// Both coordinates refer to the same selected point. No prior target or
+// smoothing state is carried across reversals or changes of fixation.
+constexpr CursorPosition blend_cursor(CursorPosition view, CursorPosition wait, float weight) noexcept {
+    if (!(weight > 0)) {
+        return view;
+    }
+    if (weight >= 1) {
+        return wait;
+    }
+    return {view.x + weight * (wait.x - view.x), view.y + weight * (wait.y - view.y)};
+}
 
 enum class GazeView { menu, cockpit };
 
@@ -53,6 +63,7 @@ std::optional<XrVector3f> rotate_direction(XrQuaternionf orientation, XrVector3f
 std::optional<XrVector3f> direction_for_angles(float yaw, float pitch);
 std::optional<XrVector3f> physical_gaze_direction(XrVector3f angular_direction, XrVector3f eye_origin,
                                                   bool calibrated) noexcept;
+std::optional<XrVector3f> gaze_target_on_plane(XrVector3f origin, XrVector3f direction, float depth) noexcept;
 std::optional<AngularField> angular_field(std::span<const XrView> peripheral_views);
 GazeView gaze_view(const XrFrameEndInfo& frame, bool menu_active);
 std::array<float, 2> panel_scale(const GazeSettings& settings, GazeView view, MenuPanel panel) noexcept;

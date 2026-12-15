@@ -1,4 +1,7 @@
 #include "gaze.hpp"
+#include "cursor_reprojection.hpp"
+#include "frame_dispatch.hpp"
+#include "fixation.hpp"
 
 #include <array>
 #include <cmath>
@@ -13,8 +16,78 @@ namespace {
 constexpr CursorPosition default_center{0.5f + factory_defaults::OffsetX, 0.5f + factory_defaults::OffsetY};
 constexpr GazeSettings neutral_projection{.offset_x = 0, .offset_y = 0, .scale_x = 1, .scale_y = 1};
 
-bool close(float a, float b) {
-    return std::abs(a - b) < 0.0001f;
+bool close(float a, float b) { return std::abs(a - b) < 0.0001f; }
+
+bool tracking_fixation() {
+    Fixation filter;
+    const XrPosef head{{0, 0, 0, 1}, {}};
+    const XrVector3f forward{0, 0, -1};
+    filter.update(head, {}, forward, 1, 10000000, 1);
+    // A repeated eye sample cannot confirm a moderate jump; a new sample can.
+    const XrVector3f step{std::sin(.04f), 0, -std::cos(.04f)};
+    if (!close(filter.update(head, {}, step, 1, 20000000, 2).x, 0) ||
+        !close(filter.update(head, {}, step, 1, 25000000, 2).x, 0) ||
+        !close(filter.update(head, {}, step, 1, 30000000, 3).x, step.x)) {
+        return false;
+    }
+    const XrVector3f saccade{std::sin(.3f), 0, -std::cos(.3f)};
+    return close(filter.update(head, {}, saccade, 1, 40000000, 4).x, saccade.x);
+}
+
+bool dispatch_projection() {
+    constexpr CursorPosition a{.25f, .75f}, b{.75f, .25f};
+    static_assert(blend_cursor(a, b, 0).x == a.x && blend_cursor(a, b, 1).y == b.y);
+    static_assert(blend_cursor(a, b, .5f).x == .5f && blend_cursor(a, b, .5f).y == .5f);
+    static_assert(blend_cursor(a, b, .25f).x == .375f && blend_cursor(b, a, .25f).y == .375f);
+    static_assert(blend_cursor(a, a, .75f).y == a.y);
+    static_assert(blend_cursor(a, b, -1).x == a.x && blend_cursor(a, b, 2).x == b.x);
+    static_assert(cursor_pose_time(100, 12000000, 31000000) == 12000000);
+    static_assert(cursor_pose_time(100, 101, 31000000) == 101);
+    static_assert(cursor_pose_time(100, 100, 31000000) == 31000000);
+    static_assert(cursor_pose_time(100, 0, 31000000) == 31000000);
+    static_assert(cursor_pose_time(100, 31000001, 31000000) == 31000000);
+    static_assert(cursor_pose_time(100, 101, 50000000) == 50000000);
+    static_assert(cursor_pose_time(100, 110, 60000101) == 0);
+    static_assert(cursor_pose_time(100, 120, 99) == 0);
+    FrameDispatch<int> slot;
+    if (slot.on_wait()) {
+        return false;
+    }
+    slot.queue(1);
+    if (!slot || slot.on_wait() != 1 || slot.on_wait()) {
+        return false;
+    }
+    slot.queue(2);
+    slot.queue(3);
+    if (slot.on_wait() != 3) {
+        return false;
+    }
+    slot.queue(4);
+    slot.reset();
+    if (slot.on_wait()) {
+        return false;
+    }
+    constexpr XrPosef start{{0, 0, 0, 1}, {0, 0, 0}};
+    const XrPosef up{{std::sin(.03f), 0, 0, std::cos(.03f)}, {.02f, 0, 0}};
+    constexpr XrVector3f point{0, 0, -.6f};
+    auto moved = cursor_at_output(point, start, up, 16000000);
+    if (!moved || !close(moved->x, -.02f) || !close(moved->y, -.6f * std::sin(.06f))) {
+        return false;
+    }
+    auto restored = cursor_at_output(*moved, up, start, 20000000);
+    if (!restored || !close(restored->x, 0) || !close(restored->y, 0) || !close(restored->z, -.6f)) {
+        return false;
+    }
+    XrView eye{XR_TYPE_VIEW};
+    eye.pose.orientation.w = 1;
+    eye.fov = {-.8f, .8f, .8f, -.8f};
+    std::array<XrView, 2> views{eye, eye};
+    const auto mouse = project_cockpit_point(*moved, views, neutral_projection);
+    auto jump = up;
+    jump.position.x = .3f;
+    return mouse && mouse->x < .5f && mouse->y > .5f && !cursor_at_output(point, start, jump, 1) &&
+           !cursor_at_output(point, start, up, 0) && !cursor_at_output(point, start, up, 60000001) &&
+           !cursor_at_output({0, 0, 1}, start, up, 10000000);
 }
 
 bool projection() {
@@ -66,23 +139,29 @@ bool cockpit_projection() {
            close(target->y, default_center.y - 0.125f * factory_defaults::ScaleY);
 }
 
-bool independent_panel_scales() {
+bool independent_pause_scale() {
     auto settings = neutral_projection;
-    settings.panel_scales = {{{2.0f, 1.5f}, {0.5f, 0.5f}, {1.0f, 2.0f}}};
+    settings.pause_menu_scale = {2.0f, 1.5f};
     const XrVector3f direction{std::tan(0.1f), std::tan(0.1f), -1.0f};
     const AngularField field{1, 1};
     const auto main = project_gaze(direction, field, settings, GazeView::menu);
     const auto pause = project_gaze(direction, field, settings, GazeView::menu, true, MenuPanel::pause);
-    const auto loadout = project_gaze(direction, field, settings, GazeView::menu, true, MenuPanel::loadout);
-    const auto map = project_gaze(direction, field, settings, GazeView::menu, true, MenuPanel::map);
+    const auto manual = project_gaze(direction, field, settings, GazeView::menu, true, MenuPanel::manual);
     const auto cockpit = project_gaze(direction, field, settings, GazeView::cockpit, true, MenuPanel::pause);
     const auto center = project_gaze({0, 0, -1}, field, settings, GazeView::menu, true, MenuPanel::pause);
     return main && close(main->x, 0.6f) && close(main->y, 0.4f) &&
            pause && close(pause->x, 0.7f) && close(pause->y, 0.35f) &&
-           loadout && close(loadout->x, 0.55f) && close(loadout->y, 0.45f) &&
-           map && close(map->x, 0.6f) && close(map->y, 0.3f) &&
+           manual && close(manual->x, main->x) && close(manual->y, main->y) &&
            cockpit && close(cockpit->x, 0.55f) && close(cockpit->y, 0.45f) &&
            center && close(center->x, 0.5f) && close(center->y, 0.5f);
+}
+
+bool fixed_gaze_target() {
+    const auto point = gaze_target_on_plane({0.1f, -0.05f, 0.2f}, {0.25f, 0.125f, -1.0f}, 1.0f);
+    return point && close(point->x, 0.4f) && close(point->y, 0.1f) && close(point->z, -1.0f) &&
+           !gaze_target_on_plane({}, {0, 0, 1}, 1.0f) &&
+           !gaze_target_on_plane({}, {1, 0, 0}, 1.0f) &&
+           !gaze_target_on_plane({0, 0, -2}, {0, 0, -1}, 1.0f);
 }
 
 bool metric_cockpit_projection() {
@@ -150,7 +229,7 @@ bool menu_heading_follows_recenter() {
     const auto target = [&](float local_yaw, float expected_yaw) {
         const auto orientation = heading.view_to_menu(yaw_pose(local_yaw));
         const auto gaze = orientation ? forward_direction(*orientation) : std::nullopt;
-        const auto cursor = gaze ? project_gaze(*gaze, field, {}, GazeView::menu, false) : std::nullopt;
+        const auto cursor = gaze ? project_gaze(*gaze, field, {}, GazeView::menu, false, MenuPanel::manual) : std::nullopt;
         const auto x = default_center.x + expected_yaw / field.width * factory_defaults::ScaleX;
         return cursor && close(cursor->x, x) && close(cursor->y, default_center.y);
     };
@@ -260,8 +339,12 @@ int main() {
         std::cerr << "Menu heading drifted across head movement or recentering\n";
         return 1;
     }
-    if (!independent_panel_scales()) {
-        std::cerr << "In-mission panel tuning affected the main menu or cockpit mapping\n";
+    if (!independent_pause_scale()) {
+        std::cerr << "Pause menu tuning affected another gaze mapping\n";
+        return 1;
+    }
+    if (!fixed_gaze_target()) {
+        std::cerr << "Fixed-depth gaze target is incorrect\n";
         return 1;
     }
     if (!invalid_tracking()) {
@@ -274,6 +357,14 @@ int main() {
     }
     if (!first_absolute_target()) {
         std::cerr << "First target depends on the previous preview position\n";
+        return 1;
+    }
+    if (!tracking_fixation()) {
+        std::cerr << "Tracking-space fixation failed\n";
+        return 1;
+    }
+    if (!dispatch_projection()) {
+        std::cerr << "Snapped cursor dispatch reprojection failed\n";
         return 1;
     }
     if (!smoothing()) {

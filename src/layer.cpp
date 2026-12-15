@@ -1,10 +1,13 @@
 #include "calibration.hpp"
 #include "calibration_log.hpp"
 #include "calibration_overlay.hpp"
-#include "cockpit_pose_holdover.hpp"
+#include "cockpit_pose.hpp"
 #include "cockpit_snap.hpp"
 #include "cockpit_view.hpp"
+#include "cursor_reprojection.hpp"
 #include "depth_frames.hpp"
+#include "fixation.hpp"
+#include "frame_dispatch.hpp"
 #include "gaze.hpp"
 #include "input.hpp"
 #include "menu_projection.hpp"
@@ -65,7 +68,6 @@ T xr_struct(XrStructureType type) {
 int module_address;
 enum class DcsScreen { unknown, main, cockpit, pause };
 std::atomic<DcsScreen> dcs_screen{DcsScreen::unknown};
-std::atomic_bool dcs_loadout_visible{};
 std::atomic<unsigned> dcs_mission_changes{};
 
 std::string utf8_path(const std::filesystem::path& path) {
@@ -156,14 +158,10 @@ GazeSettings read_gaze_settings(const IniDocument& config) {
         read("HeadDragGain", defaults.head_drag_gain, 0.01f, 10.0f),
         read("HeadScrollGain", defaults.head_scroll_gain, 0.01f, 120.0f),
         read("ShowMenuSurfacesInVr", defaults.show_menu_surfaces_in_vr, 0.0f, 1.0f) == 1.0f,
-        {{
-            {read("PauseMenuScaleX", defaults.panel_scales[0][0], 0.1f, 10.0f),
-             read("PauseMenuScaleY", defaults.panel_scales[0][1], 0.1f, 10.0f)},
-            {read("LoadoutMenuScaleX", defaults.panel_scales[1][0], 0.1f, 10.0f),
-             read("LoadoutMenuScaleY", defaults.panel_scales[1][1], 0.1f, 10.0f)},
-            {read("MapMenuScaleX", defaults.panel_scales[2][0], 0.1f, 10.0f),
-             read("MapMenuScaleY", defaults.panel_scales[2][1], 0.1f, 10.0f)},
-        }},
+        {read("PauseMenuScaleX", defaults.pause_menu_scale[0], 0.1f, 10.0f),
+         read("PauseMenuScaleY", defaults.pause_menu_scale[1], 0.1f, 10.0f)},
+        read("ShowGazeTargetInVr", defaults.show_gaze_target_in_vr, 0.0f, 1.0f) == 1.0f,
+        read("CursorWaitWeight", defaults.cursor_wait_weight, 0.0f, 1.0f),
     };
 }
 
@@ -233,12 +231,6 @@ struct TrackedGaze {
     std::optional<XrVector3f> origin;
 };
 
-struct StereoRegistrationHit {
-    StereoDepthHit hit;
-    Clock::time_point captured;
-    std::string_view control;
-};
-
 struct MenuAim {
     XrVector3f origin;
     XrVector3f direction;
@@ -268,7 +260,7 @@ const XrCompositionLayerProjection* projection_layer(const XrFrameEndInfo& frame
     return nullptr;
 }
 
-bool menu_canvas(XrSession session, const XrSwapchainSubImage& image, bool loadout);
+bool menu_canvas(XrSession session, const XrSwapchainSubImage& image, bool allow_small_canvas);
 
 enum class CalibrationSound { enter, finish, complete, error };
 
@@ -319,6 +311,7 @@ struct FrameGaze {
     std::optional<GazeView> view;
     std::optional<std::array<float, 2>> angles;
     std::optional<CursorPosition> target;
+    std::optional<XrVector3f> gaze_target_in_view;
     std::string_view depth_state;
     std::string_view menu_mapping;
     std::optional<float> depth_metres;
@@ -329,6 +322,8 @@ struct FrameGaze {
     std::optional<unsigned> snap_candidates;
     std::optional<XrVector3f> snap_raw;
     std::optional<XrVector3f> snap_picked;
+    std::optional<XrPosef> snap_head;
+    XrTime requested_view{};
     std::array<XrView, 4> snap_views{};
     const XrCompositionLayerProjection* snap_projection{};
     XrPosef snap_view_in_space{};
@@ -347,6 +342,7 @@ struct Instance {
     XrInstance handle{XR_NULL_HANDLE};
     PFN_xrGetInstanceProcAddr next{};
     bool ext_enabled{};
+    bool ext_detected{};
     bool fb_enabled{};
     bool counter_time_enabled{};
     std::filesystem::path config;
@@ -367,6 +363,7 @@ struct Instance {
     PFN_xrEndSession end_session{};
     PFN_xrPollEvent poll_event{};
     PFN_xrEndFrame end_frame{};
+    PFN_xrWaitFrame wait_frame{};
     PFN_xrGetSystemProperties get_system_properties{};
     PFN_xrCreateReferenceSpace create_reference_space{};
     PFN_xrDestroySpace destroy_space{};
@@ -403,6 +400,7 @@ struct Instance {
         LOAD(end_session, xrEndSession);
         LOAD(poll_event, xrPollEvent);
         LOAD(end_frame, xrEndFrame);
+        LOAD(wait_frame, xrWaitFrame);
         LOAD(get_system_properties, xrGetSystemProperties);
         LOAD(create_reference_space, xrCreateReferenceSpace);
         LOAD(destroy_space, xrDestroySpace);
@@ -510,6 +508,7 @@ struct Session {
     bool focused{};
     bool attached{};
     bool gaze_attached{};
+    bool ext_gaze_received{};
     bool tried_fallback_attach{};
     bool application_sync{};
     bool logged_merge_failure{};
@@ -522,12 +521,6 @@ struct Session {
     std::unique_ptr<Input> input;
     ID3D11Device* graphics_device{};
     DepthFrames depth_frames;
-    DepthFrames snap_registration_frames;
-    std::string snap_probe_control;
-    std::size_t snap_probe_index{};
-    std::size_t snap_probe_count{};
-    Clock::time_point snap_probe_until{};
-    XrVector3f snap_forward_in_view{};
     DepthDebugOverlay depth_debug_overlay;
     bool depth_debug_overlay_ready{};
     bool depth_debug_overlay_disabled{};
@@ -542,9 +535,22 @@ struct Session {
     std::optional<XrResult> last_end_frame_result;
     bool cockpit_view_requested{};
     std::shared_ptr<const CockpitViewSample> snap_camera;
-    CockpitPoseHoldover snap_holdover;
-    Clock::time_point snap_observed_at{};
-    bool snap_observation_used_counter{};
+    PairedDisplay paired_display;
+    Fixation fixation;
+    XrTime eye_stamp{};
+    // Copy values only: XrFrameEndInfo and its view array belong to the caller.
+    struct FrameMove {
+        XrVector3f point;
+        XrPosef source;
+        std::array<XrView, 2> eyes;
+        Clock::time_point queued;
+        XrTime requested_view, display;
+    };
+    FrameDispatch<FrameMove> pending_move;
+    XrTime wait_display{};
+    Clock::time_point wait_received{};
+    std::atomic<XrTime> app_view_time{};
+    Clock::time_point snap_recenter_ready_at{};
     Clock::time_point snap_requested_at{};
     std::optional<std::vector<CockpitPoint>> snap_points;
     CockpitRegistration snap_registration;
@@ -569,7 +575,6 @@ struct Session {
     std::optional<GazeCalibration> calibration_prior;
     std::array<std::optional<CalibrationProjectionContext>, calibration_point_count> calibration_projections;
     MenuHeading menu_heading;
-    bool map_shortcut_active{};
     unsigned mission_changes{};
     std::optional<LocalOriginChange> head_origin_change;
     ConfigVersion config_version;
@@ -598,14 +603,10 @@ struct Session {
         set_cockpit_view_requested(requested);
         if (!requested) {
             snap_projection_frames = 0;
-            snap_registration_frames.reset();
-            snap_probe_control.clear();
-            snap_probe_until = {};
-            snap_probe_index = snap_probe_count = 0;
             snap_camera.reset();
-            snap_holdover.reset();
-            snap_observed_at = {};
-            snap_observation_used_counter = false;
+            pending_move.reset();
+            paired_display = {};
+            fixation = {};
             snap_points.reset();
             snap_registration = {};
             logged_snap_status = {};
@@ -635,6 +636,7 @@ struct Session {
                 eye_correction = updated_correction;
                 config_version = current;
                 filter.reset();
+                depth_frames.reset();
                 log("Reloaded dcs-eyes.ini.");
             } catch (...) {
                 log("Could not reload dcs-eyes.ini.");
@@ -652,6 +654,13 @@ struct Session {
         snapshot.enabled = input && input->enabled();
         snapshot.xr_focused = running && focused;
         snapshot.foreground = dcs_is_foreground();
+        if (!instance->ext_detected) {
+            snapshot.eye_gaze_interaction = "not_detected";
+        } else if (gaze_space == XR_NULL_HANDLE || ((attached || tried_fallback_attach) && !gaze_attached)) {
+            snapshot.eye_gaze_interaction = "unavailable";
+        } else {
+            snapshot.eye_gaze_interaction = ext_gaze_received ? "available" : "waiting";
+        }
         if (calibration.active()) {
             snapshot.calibration_state = "collecting";
             snapshot.calibration_point = static_cast<unsigned>(calibration.status(Clock::now()).point + 1);
@@ -663,8 +672,10 @@ struct Session {
             snapshot.view = *gaze.view == GazeView::cockpit ? "cockpit" : "menu";
         }
         snapshot.menu_mapping = gaze.menu_mapping;
-        snapshot.depth_state = !gaze.depth_state.empty() ? gaze.depth_state : !stereo_depth_requested() ? "off" :
-                               gaze.view == GazeView::menu ? "menu" : "waiting";
+        snapshot.depth_state = gaze.depth_state;
+        if (snapshot.depth_state.empty()) {
+            snapshot.depth_state = !stereo_depth_requested() ? "off" : gaze.view == GazeView::menu ? "menu" : "waiting";
+        }
         snapshot.depth_metres = gaze.depth_metres;
         snapshot.snap_state = gaze.snap_state;
         snapshot.snap_control = gaze.snap_control;
@@ -755,7 +766,6 @@ struct Session {
             finish_calibration(CalibrationOverlayPhase::cancelled, "cancelled", Clock::now(), false);
         }
         input.reset();
-        map_shortcut_active = false;
         request_cockpit_view(false);
         snap_overlay.reset();
         snap_overlay_ready = false;
@@ -774,6 +784,7 @@ struct Session {
             instance->destroy_space(gaze_space);
             gaze_space = XR_NULL_HANDLE;
         }
+        ext_gaze_received = false;
         if (view_space != XR_NULL_HANDLE) {
             instance->destroy_space(view_space);
             view_space = XR_NULL_HANDLE;
@@ -785,6 +796,7 @@ struct Session {
     }
 
     std::optional<TrackedGaze> locate_gaze(XrTime time, XrSpace base_space) {
+        eye_stamp = 0;
         if (tracker_fb != XR_NULL_HANDLE) {
             auto info = xr_struct<XrEyeGazesInfoFB>(XR_TYPE_EYE_GAZES_INFO_FB);
             info.baseSpace = base_space;
@@ -819,6 +831,7 @@ struct Session {
             }
             const auto origin = positions == 2
                 ? std::optional{XrVector3f{origins.x * 0.5f, origins.y * 0.5f, origins.z * 0.5f}} : std::nullopt;
+            eye_stamp = result.time;
             return TrackedGaze{combined, origin};
         }
 
@@ -856,6 +869,10 @@ struct Session {
         auto location = xr_struct<XrSpaceLocation>(XR_TYPE_SPACE_LOCATION);
         constexpr auto flags = XR_SPACE_LOCATION_ORIENTATION_VALID_BIT |
                                XR_SPACE_LOCATION_ORIENTATION_TRACKED_BIT;
+        auto timing = xr_struct<XrEyeGazeSampleTimeEXT>(XR_TYPE_EYE_GAZE_SAMPLE_TIME_EXT);
+        if (cockpit_view_requested) {
+            location.next = &timing;
+        }
         if (instance->locate_space(gaze_space, base_space, time, &location) != XR_SUCCESS ||
             (location.locationFlags & flags) != flags) {
             return std::nullopt;
@@ -866,6 +883,8 @@ struct Session {
         }
         const auto origin = (location.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT) && finite(location.pose.position)
             ? std::optional{location.pose.position} : std::nullopt;
+        ext_gaze_received = true;
+        eye_stamp = timing.time;
         return TrackedGaze{*direction, origin};
     }
 
@@ -996,7 +1015,7 @@ struct Session {
 
     std::optional<MenuSurface> menu_surface(const XrFrameEndInfo& frame,
                                             std::optional<MenuAim> cockpit_aim = std::nullopt,
-                                            bool loadout = false, MenuSurfaceDebug* debug = nullptr) const {
+                                            bool allow_small_canvas = false, MenuSurfaceDebug* debug = nullptr) const {
         if (!frame.layers || !view_space) {
             return std::nullopt;
         }
@@ -1046,12 +1065,12 @@ struct Session {
         };
         const auto consider = [&](auto layer, float physical_aspect, uint32_t layer_index) {
             const auto rect = layer.subImage.imageRect.extent;
-            const float minimum_aspect = loadout ? 0.65f : 1.15f;
+            const float minimum_aspect = allow_small_canvas ? 0.65f : 1.15f;
             if (!usable_menu_surface(layer)) {
                 mark(layer_index, MenuLayerStatus::invalid_metadata);
                 return;
             }
-            if (!menu_canvas(handle, layer.subImage, loadout)) {
+            if (!menu_canvas(handle, layer.subImage, allow_small_canvas)) {
                 mark(layer_index, MenuLayerStatus::swapchain);
                 return;
             }
@@ -1156,10 +1175,8 @@ struct Session {
             log("DCS Eyes menu mapping: submitted 2D surface.");
         } else if (mode == "pause") {
             log("DCS Eyes menu mapping: pause angular fallback.");
-        } else if (mode == "map") {
-            log("DCS Eyes menu mapping: F10 map angular fallback.");
-        } else if (mode == "loadout") {
-            log("DCS Eyes menu mapping: loadout angular fallback.");
+        } else if (mode == "panel") {
+            log("DCS Eyes menu mapping: in-mission panel angular fallback.");
         } else if (mode == "legacy") {
             log("DCS Eyes menu mapping: recentered angular fallback; UI surface unavailable.");
         }
@@ -1212,54 +1229,8 @@ struct Session {
         return std::nullopt;
     }
 
-    std::optional<StereoRegistrationHit> probe_cockpit_depth(const XrFrameEndInfo& frame, Clock::time_point now) {
-        if (!snap_holdover.seeks_stereo_reference() || !snap_points || snap_points->empty() ||
-            snap_projection_frames < 3 || !graphics_device || !instance->stereo_capture_supported()) {
-            snap_registration_frames.reset();
-            return std::nullopt;
-        }
-        constexpr std::array eye_offsets{0.0f, -0.06f, 0.06f};
-        if (now >= snap_probe_until) {
-            snap_registration_frames.reset();
-            snap_probe_control.clear();
-            for (std::size_t i = 0; i < snap_points->size(); ++i) {
-                const auto& point = (*snap_points)[snap_probe_index++ % snap_points->size()];
-                const auto& [x, y, z] = point.in_view;
-                if (z <= -0.27f && z >= -1.35f && std::abs(x) <= -.58f * z && std::abs(y) <= -.66f * z) {
-                    snap_probe_control = point.name;
-                    break;
-                }
-            }
-            ++snap_probe_count;
-            snap_probe_until = now + std::chrono::milliseconds(150);
-        }
-        if (snap_probe_control.empty()) {
-            return std::nullopt;
-        }
-        const auto probe = std::ranges::find(*snap_points, snap_probe_control, &CockpitPoint::name);
-        if (probe == snap_points->end()) {
-            return std::nullopt;
-        }
-        const auto offset = eye_offsets[(snap_probe_count - 1) % eye_offsets.size()];
-        const auto [x, y, z] = probe->in_view;
-        const TrackedGaze aim{{x - offset * snap_forward_in_view.x, y - offset * snap_forward_in_view.y,
-                               z - offset * snap_forward_in_view.z}, XrVector3f{}};
-        if (const auto scene = depth_scene(frame, aim)) {
-            Clock::time_point captured{};
-            const auto hit = snap_registration_frames.update(graphics_device, *scene, now, &captured);
-            if (hit && captured != Clock::time_point{}) {
-                snap_probe_until = now;
-                return StereoRegistrationHit{*hit, captured, snap_probe_control};
-            }
-        }
-        return std::nullopt;
-    }
-
-    void log_cockpit_snap(const FrameGaze& sample, const CockpitCamera* camera_used = nullptr,
-                          bool using_head_pose = false, bool estimated = false) {
-        const auto status = !sample.snap_issue.empty() ? sample.snap_issue :
-            snap_holdover.stereo_registered() ? "mapped_from_stereo" :
-            estimated ? "mapped_estimated" : using_head_pose ? "mapped_from_head" : "mapped";
+    void log_cockpit_snap(const FrameGaze& sample, const CockpitCamera* camera_used = nullptr) {
+        const auto status = sample.snap_issue.empty() ? "mapped_direct_p1r1" : sample.snap_issue;
         const auto now = Clock::now();
         if (now < next_snap_log || (status == logged_snap_status && now < repeat_snap_log)) {
             return;
@@ -1292,28 +1263,10 @@ struct Session {
                     std::acos(std::clamp(alignment, -1.0, 1.0)) * 180.0 / std::numbers::pi);
             }
         }
-        if (const auto speed = snap_holdover.ownship_speed()) {
-            line += " ownship_speed_mps=" + std::to_string(*speed);
-        }
-        if (const auto delay = snap_holdover.camera_delay()) {
-            const auto shift = snap_holdover.motion_shift();
-            line += " camera_delay_ms=" + std::to_string(*delay * 1000.0) +
-                " motion_shift_yz_metres=(" + std::to_string(shift[1]) + "," + std::to_string(shift[2]) + ")";
-        }
-        if (camera_used) {
-            line += snap_observation_used_counter ? " head_sample_clock=qpc" : " head_sample_clock=frame";
-            line += snap_holdover.head_steady() ? " headset_steady=1" : " headset_steady=0";
-        }
         line += " since_request_ms=" + std::to_string(
             std::chrono::duration_cast<std::chrono::milliseconds>(now - snap_requested_at).count());
         if (sample.snap_candidates) {
             line += " candidates=" + std::to_string(*sample.snap_candidates);
-        }
-        if (snap_holdover.seeks_stereo_reference() || snap_holdover.stereo_registered()) {
-            line += " stereo_controls=" + std::to_string(snap_holdover.stereo_sample_count());
-        }
-        if (const auto height = snap_holdover.stereo_height_adjustment()) {
-            line += " stereo_height_adjustment_metres=" + std::to_string(*height);
         }
         log(line);
     }
@@ -1327,8 +1280,51 @@ struct Session {
         return head->pose;
     }
 
-    void apply_cockpit_snap(const XrFrameEndInfo& frame, FrameGaze& sample, const std::optional<TrackedGaze>& gaze,
-                            const std::optional<StereoRegistrationHit>& depth = {}) {
+    // Called once per fresh wait, under the session mutex. The input layer
+    // rechecks foreground ownership and only sends movement, never buttons.
+    void deliver_move() {
+        const auto ready = pending_move.on_wait();
+        if (!ready) {
+            return;
+        }
+        const auto& move = *ready;
+        const auto now = Clock::now();
+        const auto screen = dcs_screen.load(std::memory_order_relaxed);
+        if (!input || !running || !focused || !cockpit_view_requested ||
+            !cockpit_snap_enabled() || calibrating(now) || input->menu_recenter_held() ||
+            screen == DcsScreen::main || screen == DcsScreen::pause || input->menu_override_active() ||
+            (head_origin_change && wait_display >= head_origin_change->time) ||
+            (instance->telemetry && instance->telemetry->recording()) ||
+            now - move.queued > std::chrono::milliseconds(45)) {
+            return;
+        }
+        const auto pose_time = cursor_pose_time(move.display, move.requested_view, wait_display);
+        if (!pose_time) {
+            return;
+        }
+        const auto project_at = [&](XrTime time) -> std::optional<CursorPosition> {
+            const auto head = tracked_snap_head(time);
+            if (!head) {
+                return {};
+            }
+            const auto p = cursor_at_output(move.point, move.source, *head, time - move.display);
+            if (!p) {
+                return {};
+            }
+            return project_cockpit_point(*p, move.eyes, settings);
+        };
+        const auto view = project_at(pose_time);
+        if (!view) {
+            return;
+        }
+        const auto wait = pose_time == wait_display ? view : project_at(wait_display);
+        // In VR testing the wait pose tended to lead and the requested view to
+        // lag. Blend projections of this same point, not consecutive mouse events.
+        // This reduces bias but does not eliminate jitter on repeated views.
+        input->send_frame_move(blend_cursor(*view, wait.value_or(*view), settings.cursor_wait_weight));
+    }
+
+    void apply_cockpit_snap(const XrFrameEndInfo& frame, FrameGaze& sample, const std::optional<TrackedGaze>& gaze) {
         if (!cockpit_view_requested) {
             return;
         }
@@ -1337,8 +1333,8 @@ struct Session {
         const auto& camera = view.sample;
         if (!camera || (snap_camera && (camera->aircraft != snap_camera->aircraft || camera->seat != snap_camera->seat ||
                                         camera->model != snap_camera->model))) {
-            snap_holdover.reset();
-            snap_observed_at = {};
+            paired_display = {};
+            fixation = {};
         }
         if (camera != snap_camera) {
             snap_registration = camera ? register_cockpit_camera(*camera) : CockpitRegistration{};
@@ -1352,107 +1348,70 @@ struct Session {
             return;
         }
         const auto head = tracked_snap_head(frame.displayTime);
-        const auto observed_now = Clock::now();
-        const auto observe = [&](const CockpitViewSample& raw, const CockpitRegistration& registration,
-                                 Clock::time_point received) {
-            if (!registration.pose || received <= snap_observed_at) {
-                return;
-            }
-            std::optional<XrPosef> head_for_sample;
-            if (instance->counter_to_xr_time && raw.received_counter != 0) {
-                LARGE_INTEGER counter{};
-                counter.QuadPart = raw.received_counter;
-                XrTime sample_time{};
-                if (instance->counter_to_xr_time(instance->handle, &counter, &sample_time) == XR_SUCCESS && sample_time > 0) {
-                    head_for_sample = tracked_snap_head(sample_time);
-                }
-            }
-            snap_observation_used_counter = head_for_sample.has_value();
-            if (!head_for_sample) {
-                const auto age = std::chrono::duration_cast<std::chrono::nanoseconds>(observed_now - received).count();
-                head_for_sample = age > 0 && age < frame.displayTime ? tracked_snap_head(frame.displayTime - age) : head;
-            }
-            snap_holdover.observe(registration, raw, head_for_sample, received);
-            snap_observed_at = received;
-        };
-        std::optional<CockpitCamera> tracked_camera;
-        if (snap_registration.pose) {
-            // DCS can provide a good sample and then a rejected one between headset frames.
-            if (view.last_in_seat && view.last_in_seat != camera && view.last_in_seat_received > snap_observed_at) {
-                observe(*view.last_in_seat, register_cockpit_camera(*view.last_in_seat), view.last_in_seat_received);
-            }
-            observe(*camera, snap_registration, view.received);
-            if (head) {
-                tracked_camera = snap_holdover.locate(*head, Clock::now());
-            }
-        } else {
-            snap_holdover.reset();
-            snap_observed_at = {};
+        if (!head) {
+            paired_display = {};
         }
-        const bool using_head_pose = tracked_camera && !snap_holdover.stationary();
-        if (!head && snap_holdover.stationary() && snap_registration.issue.empty()) {
-            tracked_camera = snap_registration.pose;
-        }
-        if (tracked_camera) {
-            snap_points = project_cockpit_points(*camera, *tracked_camera, snap_registration.model);
-            snap_forward_in_view = {float(tracked_camera->right[0]), float(tracked_camera->up[0]),
-                                    -float(tracked_camera->forward[0])};
-            if (head && depth && snap_holdover.observe_stereo(*snap_points, *tracked_camera, depth->hit.point,
-                                                             depth->captured, depth->control)) {
-                tracked_camera = snap_holdover.locate(*head, Clock::now());
-                if (tracked_camera) {
-                    snap_points = project_cockpit_points(*camera, *tracked_camera, snap_registration.model);
-                } else {
-                    snap_points.reset();
-                }
-            }
-        }
-        if (!snap_points) {
+        const auto tracked_camera = head && snap_registration.pose
+            ? paired_display.update(*snap_registration.pose, *head, camera->pair_sequence, frame.displayTime)
+            : std::nullopt;
+        if (!tracked_camera) {
+            fixation = {};
             sample.snap_state = snap_registration.model ? "unavailable" : "unsupported";
             sample.snap_issue = snap_registration.issue.empty()
                 ? "Waiting for a reliable cockpit registration." : snap_registration.issue;
             log_cockpit_snap(sample);
             return;
         }
+
+        snap_points = project_cockpit_points(*camera, *tracked_camera, snap_registration.model);
         sample.snap_candidates = static_cast<unsigned>(snap_points->size());
-        log_cockpit_snap(sample, &*tracked_camera, using_head_pose, snap_holdover.estimated());
-        if (snap_holdover.seeks_stereo_reference()) {
-            sample.snap_state = "registering";
-            sample.snap_candidates.reset();
-            return;
-        }
+        log_cockpit_snap(sample, &*tracked_camera);
         const bool snapping = cockpit_snap_enabled();
         sample.snap_state = snapping ? "ready" : "debug";
-        if (!gaze) {
+        const auto eye_origin = gaze && gaze->origin && valid_gaze_origin(*gaze->origin) ? *gaze->origin : XrVector3f{};
+        const auto input_ray = gaze
+            ? physical_gaze_direction(gaze->direction, eye_origin, eye_correction.has_value()) : std::nullopt;
+        if (!input_ray) {
+            fixation = {};
             return;
         }
-        const auto eye_origin = gaze->origin && valid_gaze_origin(*gaze->origin) ? *gaze->origin : XrVector3f{};
-        const auto ray = physical_gaze_direction(gaze->direction, eye_origin, eye_correction.has_value());
-        if (!ray) {
-            return;
+        const auto near_point = closest_cockpit_point(*input_ray, *snap_points, 4.0f, eye_origin);
+        float eye_range = calibration_distance_metres;
+        if (near_point) {
+            eye_range = Fixation::length(Fixation::add((*snap_points)[*near_point].in_view, eye_origin, -1));
+        } else if (sample.snap_raw) {
+            eye_range = Fixation::length(Fixation::add(*sample.snap_raw, eye_origin, -1));
+        }
+        const auto ray = fixation.update(*head, eye_origin, *input_ray, eye_range, frame.displayTime, eye_stamp);
+        if (sample.snap_raw) {
+            // Use stereo range along the filtered ray.
+            sample.snap_raw = Fixation::add(eye_origin, ray, eye_range);
         }
         if (settings.show_cockpit_snap_in_vr && !sample.snap_raw) {
             // With no stereo match, show the gaze ray at the range of a nearby mapped control.
-            const auto nearby = closest_cockpit_point(*ray, *snap_points, std::max(2.5f, settings.cockpit_snap_degrees),
+            const auto nearby = closest_cockpit_point(ray, *snap_points, std::max(2.5f, settings.cockpit_snap_degrees),
                                                       eye_origin);
             if (nearby) {
                 const auto point = (*snap_points)[*nearby].in_view;
-                const auto range = (point.x - eye_origin.x) * ray->x + (point.y - eye_origin.y) * ray->y +
-                                   (point.z - eye_origin.z) * ray->z;
+                const auto range = (point.x - eye_origin.x) * ray.x + (point.y - eye_origin.y) * ray.y +
+                                   (point.z - eye_origin.z) * ray.z;
                 if (range > 0.0f) {
-                    sample.snap_raw = XrVector3f{eye_origin.x + range * ray->x, eye_origin.y + range * ray->y,
-                                                eye_origin.z + range * ray->z};
+                    sample.snap_raw = XrVector3f{eye_origin.x + range * ray.x, eye_origin.y + range * ray.y,
+                                                eye_origin.z + range * ray.z};
                 }
             }
         }
         if (!snapping || !sample.snap_projection) {
             return;
         }
-        if (const auto picked = closest_cockpit_point(*ray, *snap_points, settings.cockpit_snap_degrees, eye_origin)) {
+        if (const auto picked = closest_cockpit_point(ray, *snap_points, settings.cockpit_snap_degrees, eye_origin)) {
             const auto& control = (*snap_points)[*picked];
             if (const auto target = project_cockpit_point(control.in_view, {sample.snap_views.data(), 2}, settings)) {
                 sample.target = target;
                 sample.snap_picked = control.in_view;
+                sample.snap_head = head;
+                // Later application locate calls can overlap frame submission.
+                sample.requested_view = app_view_time.load(std::memory_order_relaxed);
                 sample.snap_model = snap_registration.model;
                 sample.snap_control = control.hint.empty() ? control.name : control.hint;
                 sample.snap_state = "active";
@@ -1467,7 +1426,6 @@ struct Session {
         const auto gaze = corrected_view_gaze(frame.displayTime);
         if (!gaze) {
             depth_frames.reset();
-            snap_registration_frames.reset();
             apply_cockpit_snap(frame, sample, std::nullopt);
             return sample;
         }
@@ -1481,11 +1439,13 @@ struct Session {
             logged_tracking = true;
         }
 
-        std::optional<XrQuaternionf> view_to_menu;
         auto direction = gaze->direction;
         const auto origin = gaze->origin && valid_gaze_origin(*gaze->origin) ? *gaze->origin : XrVector3f{};
         const auto menu_ray = physical_gaze_direction(direction, origin, eye_correction.has_value());
-        const bool mixed_panel = panel == MenuPanel::loadout || panel == MenuPanel::map;
+        if (settings.show_gaze_target_in_vr && menu_ray) {
+            sample.gaze_target_in_view = gaze_target_on_plane(origin, *menu_ray, 1.0f);
+        }
+        const bool mixed_panel = panel == MenuPanel::manual;
         const auto surface = view == GazeView::menu && !mixed_panel ? menu_surface(frame, std::nullopt, false, debug) :
             menu_ray ? menu_surface(frame, MenuAim{origin, *menu_ray}, mixed_panel, debug) : std::nullopt;
         if (surface) {
@@ -1501,16 +1461,14 @@ struct Session {
                 sample.depth_metres = hit->distance_metres;
             }
             depth_frames.reset();
-            snap_registration_frames.reset();
             return sample;
         }
 
         if (view == GazeView::menu) {
-            view_to_menu = menu_orientation(frame.displayTime);
+            const auto view_to_menu = menu_orientation(frame.displayTime);
             switch (panel) {
             case MenuPanel::pause: sample.menu_mapping = "pause"; break;
-            case MenuPanel::loadout: sample.menu_mapping = "loadout"; break;
-            case MenuPanel::map: sample.menu_mapping = "map"; break;
+            case MenuPanel::manual: sample.menu_mapping = "panel"; break;
             case MenuPanel::main: sample.menu_mapping = "legacy"; break;
             }
             const auto menu_direction = view_to_menu ? rotate_direction(*view_to_menu, direction) : std::nullopt;
@@ -1527,19 +1485,10 @@ struct Session {
         if (field) {
             sample.target = project_gaze(direction, *field, settings, view, true, panel);
         }
-        // Mixed projection pixels can match scenery or the cockpit behind the in-mission UI.
-        const bool depth_requested = stereo_depth_requested() &&
-            (view == GazeView::cockpit || (panel == MenuPanel::main && view_to_menu && projection_layer(frame)));
+        const bool depth_requested = view == GazeView::cockpit && stereo_depth_requested();
         const bool snap_depth = view == GazeView::cockpit && cockpit_view_requested && settings.show_cockpit_snap_in_vr;
-        const bool register_depth = view == GazeView::cockpit && cockpit_view_requested &&
-            snap_holdover.seeks_stereo_reference();
         bool depth_scene_available{};
-        auto registration_hit = register_depth ? probe_cockpit_depth(frame, now) : std::nullopt;
-        if (!register_depth) {
-            snap_registration_frames.reset();
-        }
-        Clock::time_point registration_capture{};
-        if (depth_requested || snap_depth || (register_depth && snap_probe_control.empty())) {
+        if (depth_requested || snap_depth) {
             if (depth_requested) {
                 sample.depth_state = "unavailable";
             }
@@ -1549,11 +1498,7 @@ struct Session {
                     if (depth_requested) {
                         sample.depth_state = "waiting";
                     }
-                    if (const auto hit = depth_frames.update(graphics_device, *scene, now,
-                            register_depth && !registration_hit ? &registration_capture : nullptr)) {
-                        if (!registration_hit && registration_capture != Clock::time_point{}) {
-                            registration_hit = StereoRegistrationHit{*hit, registration_capture, {}};
-                        }
+                    if (const auto hit = depth_frames.update(graphics_device, *scene, now)) {
                         if (depth_requested) {
                             sample.depth_state = "active";
                             sample.depth_metres = hit->depth_metres;
@@ -1561,10 +1506,8 @@ struct Session {
                         if (snap_depth) {
                             sample.snap_raw = hit->point;
                         }
-                        if (settings.cockpit_depth_correction && field) {
-                            const auto corrected = view_to_menu ? rotate_direction(*view_to_menu, hit->point)
-                                                                : std::optional{hit->point};
-                            if (const auto target = corrected ? project_gaze(*corrected, *field, settings, view) : std::nullopt) {
+                        if (field && settings.cockpit_depth_correction) {
+                            if (const auto target = project_gaze(hit->point, *field, settings, view)) {
                                 sample.target = target;
                             }
                         }
@@ -1575,7 +1518,7 @@ struct Session {
         if (!depth_scene_available) {
             depth_frames.reset();
         }
-        apply_cockpit_snap(frame, sample, gaze, registration_hit);
+        apply_cockpit_snap(frame, sample, gaze);
         return sample;
     }
 
@@ -1587,7 +1530,7 @@ struct Session {
             return {};
         }
         snap_markers.clear();
-        if (snap_points && gaze.snap_state != "registering") {
+        if (snap_points) {
             snap_markers.reserve(snap_points->size());
             for (const auto& point : *snap_points) {
                 snap_markers.push_back(point.in_view);
@@ -1596,13 +1539,8 @@ struct Session {
         if (snap_markers.empty() && !gaze.snap_raw) {
             return {};
         }
-        if (!snap_overlay_ready) {
-            snap_overlay_ready = snap_overlay.initialize(instance->handle, handle, view_space, instance->next, graphics_device);
-            if (!snap_overlay_ready) {
-                snap_overlay_disabled = true;
-                log("Could not initialize the VR cockpit snapping overlay.");
-                return {};
-            }
+        if (!ensure_marker_overlay()) {
+            return {};
         }
         const auto markers = snap_overlay.draw(gaze.snap_projection->space, gaze.snap_view_in_space,
             {gaze.snap_views.data(), gaze.snap_projection->viewCount}, snap_markers, gaze.snap_raw, gaze.snap_picked,
@@ -1614,9 +1552,35 @@ struct Session {
         return markers;
     }
 
+    bool ensure_marker_overlay() {
+        if (!snap_overlay_ready) {
+            snap_overlay_ready = snap_overlay.initialize(instance->handle, handle, view_space, instance->next, graphics_device);
+            if (!snap_overlay_ready) {
+                snap_overlay_disabled = true;
+                log("Could not initialize the VR gaze and cockpit markers.");
+            }
+        }
+        return snap_overlay_ready;
+    }
+
+    const XrCompositionLayerQuad* draw_gaze_debug(const XrFrameEndInfo& frame, const FrameGaze& gaze) {
+        const auto layer_limit = max_layers ? max_layers : XR_MIN_COMPOSITION_LAYERS_SUPPORTED;
+        if (!gaze.gaze_target_in_view || snap_overlay_disabled || !graphics_device || !view_space ||
+            frame.layerCount >= layer_limit || !ensure_marker_overlay()) {
+            return nullptr;
+        }
+        const auto* marker = snap_overlay.draw_gaze_target(view_space, *gaze.gaze_target_in_view);
+        if (snap_overlay.failed()) {
+            snap_overlay_disabled = true;
+            log("Could not draw the VR gaze target.");
+        }
+        return marker;
+    }
+
     const XrCompositionLayerQuad* draw_depth_debug(const XrFrameEndInfo& frame, const FrameGaze& gaze) {
+        const auto layer_limit = max_layers ? max_layers : XR_MIN_COMPOSITION_LAYERS_SUPPORTED;
         if (!settings.show_cockpit_depth_in_vr || depth_debug_overlay_disabled || !graphics_device || !view_space ||
-            gaze.view != GazeView::cockpit || !frame.layers || (max_layers && frame.layerCount >= max_layers)) {
+            gaze.view != GazeView::cockpit || !frame.layers || frame.layerCount >= layer_limit) {
             return nullptr;
         }
         if (!depth_debug_overlay_ready) {
@@ -1648,12 +1612,10 @@ struct Session {
             debug.mapping = gaze.target ? Mapping::surface : Mapping::surface_missed;
         } else if (!gaze.menu_mapping.empty() && !gaze.angles) {
             debug.mapping = Mapping::waiting_for_head;
-        } else if (gaze.menu_mapping == "loadout") {
-            debug.mapping = Mapping::loadout_angular;
         } else if (gaze.menu_mapping == "pause") {
             debug.mapping = Mapping::pause_angular;
-        } else if (gaze.menu_mapping == "map") {
-            debug.mapping = Mapping::map_angular;
+        } else if (gaze.menu_mapping == "panel") {
+            debug.mapping = Mapping::panel_angular;
         } else if (gaze.menu_mapping == "legacy") {
             debug.mapping = Mapping::menu_angular;
         } else if (gaze.angles) {
@@ -1674,14 +1636,6 @@ struct Session {
             log("Could not draw the VR menu surface diagnostics.");
         }
         return panel;
-    }
-
-    void apply_panel_shortcut(PanelShortcut shortcut, DcsScreen screen) {
-        if (shortcut == PanelShortcut::cockpit) {
-            map_shortcut_active = false;
-        } else if (screen == DcsScreen::cockpit || screen == DcsScreen::unknown) {
-            map_shortcut_active = true;
-        }
     }
 
     bool calibrating(Clock::time_point now) const {
@@ -1926,14 +1880,14 @@ std::shared_ptr<Value> lookup(const std::unordered_map<Key, std::shared_ptr<Valu
     return found != map.end() ? found->second : nullptr;
 }
 
-bool menu_canvas(XrSession session, const XrSwapchainSubImage& image, bool loadout) {
+bool menu_canvas(XrSession session, const XrSwapchainSubImage& image, bool allow_small_canvas) {
     const auto chain = lookup(swapchains, image.swapchain);
     if (!chain || chain->session->handle != session || !chain->menu_canvas || image.imageArrayIndex >= chain->array_size) {
         return false;
     }
     const auto& [offset, extent] = image.imageRect;
-    return offset.x >= 0 && offset.y >= 0 && extent.width >= (loadout ? 256 : 512) &&
-           extent.height >= (loadout ? 160 : 256) &&
+    return offset.x >= 0 && offset.y >= 0 && extent.width >= (allow_small_canvas ? 256 : 512) &&
+           extent.height >= (allow_small_canvas ? 160 : 256) &&
            static_cast<uint64_t>(offset.x) + extent.width <= chain->width &&
            static_cast<uint64_t>(offset.y) + extent.height <= chain->height;
 }
@@ -2021,6 +1975,7 @@ XRAPI_ATTR XrResult XRAPI_CALL destroy_session(XrSession handle) {
     if (XR_SUCCEEDED(result)) {
         if (session->instance->telemetry) {
             TelemetrySnapshot snapshot;
+            snapshot.eye_gaze_interaction = session->instance->ext_detected ? "unavailable" : "not_detected";
             if (!session->instance->ext_enabled && !session->instance->fb_enabled) {
                 snapshot.status = TelemetryStatus::unsupported;
             }
@@ -2079,7 +2034,6 @@ XRAPI_ATTR XrResult XRAPI_CALL destroy_swapchain(XrSwapchain handle) {
         {
             std::lock_guard lock(session.mutex);
             session.depth_frames.discard(handle);
-            session.snap_registration_frames.discard(handle);
         }
         std::lock_guard lock(registry_mutex);
         swapchains.erase(handle);
@@ -2130,17 +2084,15 @@ XRAPI_ATTR XrResult XRAPI_CALL release_swapchain_image(XrSwapchain handle, const
     if (swapchain->copyable && swapchain->waited && !swapchain->acquired.empty()) {
         try {
             std::lock_guard session_lock(session.mutex);
-            if (session.depth_frames.wants(handle) || session.snap_registration_frames.wants(handle)) {
+            if (session.depth_frames.wants(handle)) {
                 // Copy while the application still owns the image. The runtime may use it after release.
                 const auto image = swapchain->image(handle);
                 session.depth_frames.capture(session.graphics_device, handle, image);
-                session.snap_registration_frames.capture(session.graphics_device, handle, image);
                 copied = true;
             }
         } catch (...) {
             std::lock_guard session_lock(session.mutex);
             session.depth_frames.discard(handle);
-            session.snap_registration_frames.discard(handle);
         }
     }
     const auto result = session.instance->release_swapchain_image(handle, info);
@@ -2152,7 +2104,6 @@ XRAPI_ATTR XrResult XRAPI_CALL release_swapchain_image(XrSwapchain handle, const
     } else if (copied) {
         std::lock_guard session_lock(session.mutex);
         session.depth_frames.discard(handle);
-        session.snap_registration_frames.discard(handle);
     }
     return result;
 }
@@ -2190,6 +2141,7 @@ XRAPI_ATTR XrResult XRAPI_CALL end_session(XrSession handle) {
         session->filter.reset();
         session->menu_heading = {};
         session->head_origin_change.reset();
+        session->snap_recenter_ready_at = {};
         if (session->calibration.active()) {
             session->finish_calibration(CalibrationOverlayPhase::cancelled, "cancelled", Clock::now(), false);
         }
@@ -2352,6 +2304,45 @@ XRAPI_ATTR XrResult XRAPI_CALL sync_actions(XrSession handle, const XrActionsSyn
     return result;
 }
 
+XRAPI_ATTR XrResult XRAPI_CALL app_locate_views(XrSession handle, const XrViewLocateInfo* info, XrViewState* state,
+                                                uint32_t capacity, uint32_t* count, XrView* views) {
+    const auto session = lookup(sessions, handle);
+    if (!session) {
+        return XR_ERROR_HANDLE_INVALID;
+    }
+    const auto result = session->instance->locate_views(handle, info, state, capacity, count, views);
+    if (result == XR_SUCCESS && info && views && capacity && count && *count && state &&
+        (state->viewStateFlags & XR_VIEW_STATE_ORIENTATION_VALID_BIT) &&
+        (state->viewStateFlags & XR_VIEW_STATE_POSITION_VALID_BIT)) {
+        session->app_view_time.store(info->displayTime, std::memory_order_relaxed);
+    }
+    return result;
+}
+
+XRAPI_ATTR XrResult XRAPI_CALL wait_frame(XrSession handle, const XrFrameWaitInfo* info, XrFrameState* state) {
+    const auto session = lookup(sessions, handle);
+    if (!session) {
+        return XR_ERROR_HANDLE_INVALID;
+    }
+    // Do not hold the session mutex across a blocking XR wait. The next wait may
+    // complete either before or after the preceding end-frame returns.
+    const auto result = session->instance->wait_frame(handle, info, state);
+    try {
+        std::lock_guard lock(session->mutex);
+        if (result == XR_SUCCESS && state && state->shouldRender && state->predictedDisplayTime > 0) {
+            session->wait_received = Clock::now();
+            session->wait_display = state->predictedDisplayTime;
+            session->deliver_move();
+        } else {
+            session->pending_move.reset();
+            session->wait_display = 0;
+        }
+    } catch (...) {
+        log("Could not synchronize snapped mouse move.");
+    }
+    return result;
+}
+
 XRAPI_ATTR XrResult XRAPI_CALL end_frame(XrSession handle, const XrFrameEndInfo* info) {
     const auto session = lookup(sessions, handle);
     if (!session) {
@@ -2365,7 +2356,7 @@ XRAPI_ATTR XrResult XRAPI_CALL end_frame(XrSession handle, const XrFrameEndInfo*
     XrFrameEndInfo augmented_frame{};
     std::vector<const XrCompositionLayerBaseHeader*> layers;
     const auto* submission = info;
-    bool calibration_submitted{}, depth_submitted{}, snap_submitted{}, menu_debug_submitted{};
+    bool calibration_submitted{}, depth_submitted{}, snap_submitted{}, menu_debug_submitted{}, gaze_marker_submitted{};
     const auto append_overlay = [&](const XrCompositionLayerQuad* layer, bool& submitted) {
         if (layer) {
             if (layers.empty() && info->layerCount) {
@@ -2403,24 +2394,17 @@ XRAPI_ATTR XrResult XRAPI_CALL end_frame(XrSession handle, const XrFrameEndInfo*
                                      info->type == XR_TYPE_FRAME_END_INFO && (!info->layerCount || info->layers);
             const auto screen = dcs_screen.load(std::memory_order_relaxed);
             const bool menu_hook = screen == DcsScreen::main || screen == DcsScreen::pause;
-            const bool loadout_hook = dcs_loadout_visible.load(std::memory_order_relaxed);
-            const bool override_held = session->input->menu_override_active();
             const auto mission_changes = dcs_mission_changes.load(std::memory_order_relaxed);
             if (screen == DcsScreen::main || mission_changes != session->mission_changes) {
-                session->map_shortcut_active = false;
+                session->input->clear_menu_override();
             }
             session->mission_changes = mission_changes;
+            const bool menu_override = session->input->menu_override_active();
             auto panel = MenuPanel::main;
-            if (loadout_hook) {
-                panel = MenuPanel::loadout;
-            } else if (screen == DcsScreen::pause) {
+            if (screen == DcsScreen::pause) {
                 panel = MenuPanel::pause;
-            } else if (screen != DcsScreen::main) {
-                if (session->map_shortcut_active) {
-                    panel = MenuPanel::map;
-                } else if (override_held) {
-                    panel = MenuPanel::loadout;
-                }
+            } else if (menu_override && screen != DcsScreen::main) {
+                panel = MenuPanel::manual;
             }
             std::optional<MenuSurfaceDebug> menu_debug;
             if (frame_ready && info->displayTime > 0 && session->settings.show_menu_surfaces_in_vr &&
@@ -2428,9 +2412,7 @@ XRAPI_ATTR XrResult XRAPI_CALL end_frame(XrSession handle, const XrFrameEndInfo*
                 // Inspect DCS's frame before adding any of our own overlays.
                 menu_debug = inspect_menu_layers(*info);
                 menu_debug->menu_hook = menu_hook;
-                menu_debug->loadout_hook = loadout_hook;
-                menu_debug->override_held = override_held;
-                menu_debug->map_shortcut_active = session->map_shortcut_active;
+                menu_debug->override_active = menu_override;
             }
             if (frame_ready && info->layerCount) {
                 gaze.view = gaze_view(*info, panel != MenuPanel::main || menu_hook);
@@ -2441,11 +2423,6 @@ XRAPI_ATTR XrResult XRAPI_CALL end_frame(XrSession handle, const XrFrameEndInfo*
                     session->menu_heading.rebase(new_origin ? std::optional{new_origin->orientation} : std::nullopt);
                     session->head_origin_change.reset();
                     session->depth_frames.reset();
-                    if (new_origin) {
-                        session->snap_holdover.rebase_reference(*new_origin);
-                    } else {
-                        session->snap_holdover.forget_reference();
-                    }
                     session->request_cockpit_view(false);
                     log(new_origin ? "DCS_EYES_XR LOCAL origin rebased" : "DCS_EYES_XR LOCAL origin continuity unavailable");
                     session->filter.reset();
@@ -2463,12 +2440,13 @@ XRAPI_ATTR XrResult XRAPI_CALL end_frame(XrSession handle, const XrFrameEndInfo*
                     snap_debug = session->settings.show_cockpit_snap_in_vr && in_cockpit && !recording;
                     const bool cockpit_view_needed = in_cockpit && !recording &&
                         (session->cockpit_snap_enabled() || snap_debug);
-                    const bool waiting_for_recenter = cockpit_view_needed && session->snap_holdover.waiting_for_recenter(now);
+                    const bool waiting_for_recenter = cockpit_view_needed && now < session->snap_recenter_ready_at;
                     sampling_cockpit_view = cockpit_view_needed && !waiting_for_recenter;
                     session->request_cockpit_view(sampling_cockpit_view);
                     // Wait for DCS to attach its controls unless a gaze or VR debug feature needs tracking now.
                     const bool reading_gaze = session->gaze_attached || session->tracker_fb != XR_NULL_HANDLE ||
-                        session->input->enabled() || depth_debug || snap_debug || menu_debug.has_value();
+                        session->input->enabled() || depth_debug || snap_debug || menu_debug.has_value() ||
+                        session->settings.show_gaze_target_in_vr;
                     if (reading_gaze && session->tracking_available()) {
                         gaze = session->sample_gaze(*info, *gaze.view, now, panel, menu_debug ? &*menu_debug : nullptr);
                         sampled_gaze = true;
@@ -2489,6 +2467,9 @@ XRAPI_ATTR XrResult XRAPI_CALL end_frame(XrSession handle, const XrFrameEndInfo*
             if (menu_debug) {
                 append_overlay(session->draw_menu_debug(*submission, *menu_debug, gaze), menu_debug_submitted);
             }
+            if (gaze.gaze_target_in_view) {
+                append_overlay(session->draw_gaze_debug(*submission, gaze), gaze_marker_submitted);
+            }
             if (depth_debug) {
                 append_overlay(session->draw_depth_debug(*submission, gaze), depth_submitted);
             }
@@ -2499,7 +2480,6 @@ XRAPI_ATTR XrResult XRAPI_CALL end_frame(XrSession handle, const XrFrameEndInfo*
             }
             if (!sampled_gaze) {
                 session->depth_frames.reset();
-                session->snap_registration_frames.reset();
             }
             if (!sampling_cockpit_view) {
                 session->request_cockpit_view(false);
@@ -2515,7 +2495,8 @@ XRAPI_ATTR XrResult XRAPI_CALL end_frame(XrSession handle, const XrFrameEndInfo*
             if (session->last_end_frame_result != result && (result != XR_SUCCESS || session->last_end_frame_result)) {
                 log("DCS_EYES_XR end_frame_result=" + std::to_string(result) +
                     " snap_overlay=" + std::to_string(snap_submitted) + " depth_overlay=" + std::to_string(depth_submitted) +
-                    " menu_debug_overlay=" + std::to_string(menu_debug_submitted));
+                    " menu_debug_overlay=" + std::to_string(menu_debug_submitted) +
+                    " gaze_overlay=" + std::to_string(gaze_marker_submitted));
             }
             session->last_end_frame_result = result;
             const auto now = Clock::now();
@@ -2531,16 +2512,16 @@ XRAPI_ATTR XrResult XRAPI_CALL end_frame(XrSession handle, const XrFrameEndInfo*
                     session->finish_calibration(CalibrationOverlayPhase::failed, "unavailable", now, false);
                     log("OpenXR rejected the headset calibration guide.");
                 }
-            } else if ((depth_submitted || snap_submitted || menu_debug_submitted) &&
+            } else if ((depth_submitted || snap_submitted || menu_debug_submitted || gaze_marker_submitted) &&
                        (result == XR_ERROR_LAYER_INVALID || result == XR_ERROR_LAYER_LIMIT_EXCEEDED ||
                         result == XR_ERROR_SWAPCHAIN_RECT_INVALID || result == XR_ERROR_POSE_INVALID)) {
                 if (depth_submitted) {
                     session->depth_debug_overlay_disabled = true;
                     log("OpenXR rejected the VR depth readout.");
                 }
-                if (snap_submitted) {
+                if (snap_submitted || gaze_marker_submitted) {
                     session->snap_overlay_disabled = true;
-                    log("OpenXR rejected the VR cockpit snapping overlay.");
+                    log("OpenXR rejected the VR gaze or cockpit markers.");
                 }
                 if (menu_debug_submitted) {
                     session->menu_debug_overlay_disabled = true;
@@ -2561,14 +2542,44 @@ XRAPI_ATTR XrResult XRAPI_CALL end_frame(XrSession handle, const XrFrameEndInfo*
             }
             const bool was_enabled = session->input->enabled();
             const bool recording_now = telemetry && telemetry->recording();
+            // Button transitions still use the immediate target. Only plain moves
+            // may be consumed by the next wait, never by an already returned wait.
+            session->pending_move.reset();
+            bool use_frame = false, deferred = false;
+            if (interactive && was_enabled && !recording_now && !session->calibrating(now) && !head_mouse && info &&
+                cursor && gaze.snap_picked && gaze.snap_head && session->cockpit_view_requested && session->input->focused()) {
+                XrTime output{};
+                use_frame = session->wait_display > 0 && now - session->wait_received < std::chrono::milliseconds(80);
+                LARGE_INTEGER stamp{};
+                const auto convert = session->instance->counter_to_xr_time;
+                if (convert && QueryPerformanceCounter(&stamp) &&
+                    convert(session->instance->handle, &stamp, &output) == XR_SUCCESS && output > info->displayTime &&
+                    output - info->displayTime <= 60000000) {
+                    if (const auto current = session->tracked_snap_head(output)) {
+                        const auto updated =
+                            cursor_at_output(*gaze.snap_picked, *gaze.snap_head, *current, output - info->displayTime);
+                        if (updated) {
+                            if (const auto projected =
+                                    project_cockpit_point(*updated, {gaze.snap_views.data(), 2}, session->settings)) {
+                                cursor = projected;
+                            }
+                        }
+                    }
+                }
+            }
             session->input->update(interactive && !recording_now, was_enabled ? cursor : gaze.target,
-                                   session->calibrating(now), head_mouse);
-            if (const auto shortcut = session->input->take_panel_shortcut(); shortcut && !session->calibrating(now)) {
-                session->apply_panel_shortcut(*shortcut, dcs_screen.load(std::memory_order_relaxed));
+                                   session->calibrating(now), head_mouse, use_frame ? &deferred : nullptr);
+            if (deferred) {
+                session->pending_move.queue(Session::FrameMove{*gaze.snap_picked,
+                                                               *gaze.snap_head,
+                                                               {gaze.snap_views[0], gaze.snap_views[1]},
+                                                               now,
+                                                               gaze.requested_view,
+                                                               info->displayTime});
             }
             if (session->input->take_menu_recenter_request()) {
                 session->menu_heading.request_recenter();
-                session->snap_holdover.begin_recenter();
+                session->snap_recenter_ready_at = Clock::time_point::max();
                 session->request_cockpit_view(false);
                 if (info && info->type == XR_TYPE_FRAME_END_INFO) {
                     session->observe_menu_heading(info->displayTime);
@@ -2580,8 +2591,9 @@ XRAPI_ATTR XrResult XRAPI_CALL end_frame(XrSession handle, const XrFrameEndInfo*
                     log("DCS_EYES_SNAP Refreshing the cockpit registration after VR recentering.");
                 }
             }
-            if (!session->input->menu_recenter_held()) {
-                session->snap_holdover.release_recenter(now);
+            if (session->snap_recenter_ready_at == Clock::time_point::max() && !session->input->menu_recenter_held()) {
+                // DCS publishes the recentered camera on a later frame.
+                session->snap_recenter_ready_at = now + std::chrono::milliseconds(250);
             }
             if (session->calibration.active() &&
                 (!session->input->focused() || !session->input->gaze_latched())) {
@@ -2645,6 +2657,8 @@ XRAPI_ATTR XrResult XRAPI_CALL get_instance_proc_addr(XrInstance handle, const c
     INTERCEPT(xrEndSession, end_session, end_session)
     INTERCEPT(xrPollEvent, poll_event, poll_event)
     INTERCEPT(xrEndFrame, end_frame, end_frame)
+    INTERCEPT(xrWaitFrame, wait_frame, wait_frame)
+    INTERCEPT(xrLocateViews, locate_views, app_locate_views)
     INTERCEPT(xrSuggestInteractionProfileBindings, suggest, suggest_bindings)
     INTERCEPT(xrAttachSessionActionSets, attach, attach_sets)
     INTERCEPT(xrSyncActions, sync, sync_actions)
@@ -2736,6 +2750,7 @@ XRAPI_ATTR XrResult XRAPI_CALL create_api_layer_instance(const XrInstanceCreateI
                     return false;
                 };
                 instance->ext_enabled = enable(XR_EXT_EYE_GAZE_INTERACTION_EXTENSION_NAME);
+                instance->ext_detected = instance->ext_enabled;
                 instance->fb_enabled = enable(XR_FB_EYE_TRACKING_SOCIAL_EXTENSION_NAME);
                 instance->counter_time_enabled = enable(XR_KHR_WIN32_CONVERT_PERFORMANCE_COUNTER_TIME_EXTENSION_NAME);
                 if (!instance->ext_enabled && !instance->fb_enabled) {
@@ -2867,7 +2882,6 @@ extern "C" __declspec(dllexport) int __cdecl dcs_eyes_show_menu(void*) noexcept 
     if (dcs_screen.exchange(DcsScreen::main, std::memory_order_relaxed) != DcsScreen::main) {
         log("DCS_EYES_VIEW hook selected main menu");
     }
-    dcs_loadout_visible.store(false, std::memory_order_relaxed);
     return 0;
 }
 
@@ -2899,22 +2913,8 @@ extern "C" __declspec(dllexport) int __cdecl dcs_eyes_mission_stop(void*) noexce
     return 0;
 }
 
-extern "C" __declspec(dllexport) int __cdecl dcs_eyes_reset_panel_shortcut(void*) noexcept {
+extern "C" __declspec(dllexport) int __cdecl dcs_eyes_reset_menu_override(void*) noexcept {
     dcs_eyes::dcs_mission_changes.fetch_add(1, std::memory_order_relaxed);
-    return 0;
-}
-
-extern "C" __declspec(dllexport) int __cdecl dcs_eyes_show_loadout(void*) noexcept {
-    if (!dcs_eyes::dcs_loadout_visible.exchange(true, std::memory_order_relaxed)) {
-        dcs_eyes::log("DCS_EYES_VIEW hook detected loadout open");
-    }
-    return 0;
-}
-
-extern "C" __declspec(dllexport) int __cdecl dcs_eyes_hide_loadout(void*) noexcept {
-    if (dcs_eyes::dcs_loadout_visible.exchange(false, std::memory_order_relaxed)) {
-        dcs_eyes::log("DCS_EYES_VIEW hook detected loadout closed");
-    }
     return 0;
 }
 

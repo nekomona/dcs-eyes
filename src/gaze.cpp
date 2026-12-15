@@ -118,11 +118,24 @@ GazeView gaze_view(const XrFrameEndInfo& frame, bool menu_active) {
     return GazeView::menu;
 }
 
-std::array<float, 2> panel_scale(const GazeSettings& settings, GazeView view, MenuPanel panel) noexcept {
-    if (view == GazeView::cockpit || panel == MenuPanel::main) {
-        return {1.0f, 1.0f};
+std::optional<XrVector3f> gaze_target_on_plane(XrVector3f origin, XrVector3f direction, float depth) noexcept {
+    if (!std::isfinite(depth) || depth <= 0.0f || !std::isfinite(direction.z) || direction.z >= 0.0f) {
+        return std::nullopt;
     }
-    return settings.panel_scales[static_cast<std::size_t>(panel) - 1];
+    const float travel = (-depth - origin.z) / direction.z;
+    const float x = origin.x + travel * direction.x;
+    const float y = origin.y + travel * direction.y;
+    if (travel <= 0.0f || !std::isfinite(x) || !std::isfinite(y)) {
+        return std::nullopt;
+    }
+    return XrVector3f{x, y, -depth};
+}
+
+std::array<float, 2> panel_scale(const GazeSettings& settings, GazeView view, MenuPanel panel) noexcept {
+    if (view == GazeView::menu && panel == MenuPanel::pause) {
+        return settings.pause_menu_scale;
+    }
+    return {1.0f, 1.0f};
 }
 
 std::optional<CursorPosition> project_gaze(XrVector3f ray, AngularField field,

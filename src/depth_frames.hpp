@@ -29,8 +29,7 @@ public:
     bool wants(XrSwapchain swapchain) const noexcept;
     void capture(ID3D11Device* device, XrSwapchain swapchain, ID3D11Texture2D* image);
     void discard(XrSwapchain swapchain) noexcept;
-    std::optional<StereoDepthHit> update(ID3D11Device* device, const DepthScene& scene, Time now,
-                                        Time* stable_capture = nullptr);
+    std::optional<StereoDepthHit> update(ID3D11Device* device, const DepthScene& scene, Time now);
     void reset() noexcept;
 
 private:

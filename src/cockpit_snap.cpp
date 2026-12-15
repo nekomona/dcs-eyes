@@ -214,21 +214,7 @@ std::optional<Vector> gaze_unit(XrVector3f ray) noexcept {
 
 } // namespace
 
-bool cockpit_supported(std::string_view aircraft) noexcept {
-    return find_cockpit(aircraft) != nullptr;
-}
-
-std::array<double, 3> world_vector_in_aircraft(const CockpitViewSample& sample,
-                                              const std::array<double, 3>& world) noexcept {
-    return aircraft_basis(sample.attitude).in_local(world);
-}
-
 CockpitRegistration register_cockpit_camera(const CockpitViewSample& sample) noexcept {
-    return register_cockpit_camera(sample, sample.aircraft_position, sample.attitude);
-}
-
-CockpitRegistration register_cockpit_camera(const CockpitViewSample& sample, const Vector& aircraft_position,
-                                            const Vector& attitude) noexcept {
     CockpitRegistration result{};
     result.model = sample.model ? sample.model : find_cockpit(sample.aircraft);
     const auto& model = result.model;
@@ -236,6 +222,12 @@ CockpitRegistration register_cockpit_camera(const CockpitViewSample& sample, con
         result.issue = "Cockpit positions are unavailable for this aircraft.";
         return result;
     }
+    if (!sample.pair_sequence || !(sample.pair_interval > 0 && sample.pair_interval < 0.1)) {
+        result.issue = "Waiting for consecutive cockpit camera samples.";
+        return result;
+    }
+    const auto& aircraft_position = sample.previous_position;
+    const auto& attitude = sample.previous_attitude;
     if (!finite(aircraft_position) || !finite(attitude) || !finite(sample.camera_position)) {
         result.issue = "DCS reported an invalid cockpit camera or aircraft pose.";
         return result;
@@ -256,23 +248,12 @@ CockpitRegistration register_cockpit_camera(const CockpitViewSample& sample, con
         result.issue = "DCS reported invalid cockpit camera axes or position.";
         return result;
     }
-    result.pose = CockpitCamera{eye, camera->forward, camera->up, camera->right};
     if (!near_seat(offset, *seat)) {
         result.issue = "DCS camera is outside the mapped cockpit seat.";
+        return result;
     }
+    result.pose = CockpitCamera{eye, camera->forward, camera->up, camera->right};
     return result;
-}
-
-std::optional<std::vector<CockpitPoint>> build_cockpit_points(const CockpitViewSample& sample,
-                                                            CockpitRegistration* registration) {
-    const auto result = register_cockpit_camera(sample);
-    if (registration) {
-        *registration = result;
-    }
-    if (!result.issue.empty() || !result.pose) {
-        return std::nullopt;
-    }
-    return project_cockpit_points(sample, *result.pose, result.model);
 }
 
 std::vector<CockpitPoint> project_cockpit_points(const CockpitViewSample& sample, const CockpitCamera& camera,

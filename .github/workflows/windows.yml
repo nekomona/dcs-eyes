@@ -82,6 +82,6 @@ jobs:
               }
               gh release upload $tag $exe.FullName
           } else {
-              gh release create $tag $exe.FullName --verify-tag --generate-notes
+              gh release create $tag $exe.FullName --verify-tag --title "DCS Eyes $tag" --notes-from-tag
           }
           exit $LASTEXITCODE

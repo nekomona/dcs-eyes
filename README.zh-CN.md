@@ -21,6 +21,10 @@ DCS Eyes 是 DCS World 的 Windows OpenXR 插件。使用支持眼动追踪的 V
 
 界面会根据 Windows 的显示语言偏好选择简体中文或英语。找不到支持的语言时使用英语。也可以用 `--language zh-CN` 或 `--language en-US` 为本次启动指定语言。设置和日志通常位于 `%LOCALAPPDATA%\DcsEyes\`。
 
+座舱吸附需要安装配套的钩子和插件，并允许导出本机数据。钩子将当前座舱相机与前一帧的机身位置和姿态配对。可选的 `[Gaze]` 参数 `CursorWaitWeight` 为 0 至 1（默认 0.5），用于混合应用视图和下一帧的光标投影。转头时黄色光标仍可能轻微跳动。
+
+在地面持续转弯时重置视角，可能导致所有吸附点偏移。请等转弯结束，最好停稳后，以正常坐姿再次重置，确认对齐后再使用吸附。详见[使用指南](docs/USER-GUIDE.zh-CN.md#瞄准座舱控件)。
+
 ## 从源码构建
 
 需要 Windows x64、支持 C++20 的编译器、CMake 3.24 或更高版本，以及 Python 3.8 或更高版本。使用 Visual Studio 2022 时，请安装「使用 C++ 的桌面开发」组件和 Windows SDK。
@@ -35,4 +39,4 @@ ctest --test-dir build -C Release --output-on-failure
 
 如需修改构建的默认配置，请编辑 [dcs-eyes-defaults.json](dcs-eyes-defaults.json)。CMake 会用它生成安装使用的 INI 和插件内置默认值，独立版 EXE 也会打包此 JSON 供界面和「重置配置」使用。已安装的配置仍保存在 `dcs-eyes.ini` 中，升级时会保留。
 
-[Windows 构建工作流](.github/workflows/windows.yml) 会在提交到 `main`、提交拉取请求或手动运行时执行测试并上传 EXE。推送与 `CMakeLists.txt` 中版本号一致的 `v<版本号>` 标签即可发布到 GitHub Releases。发布新版本时还需递增 `DCS_EYES_LAYER_VERSION`，界面才会提示更新。
+当推送到 `main`、提交拉取请求或手动运行时，Windows 构建工作流会执行测试并上传 EXE。推送与 `CMakeLists.txt` 中版本号一致的 `v<版本号>` 附注标签即可发布到 GitHub Releases，标签附注会作为发布说明。发布新版本时还需递增 `DCS_EYES_LAYER_VERSION`，界面才会提示更新。[Windows 构建工作流](.github/workflows/windows.yml)

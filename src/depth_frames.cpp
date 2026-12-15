@@ -77,11 +77,7 @@ void DepthFrames::reset() noexcept {
     next_capture_ = {};
 }
 
-std::optional<StereoDepthHit> DepthFrames::update(ID3D11Device* device, const DepthScene& scene, Time now,
-                                                  Time* stable_capture) {
-    if (stable_capture) {
-        *stable_capture = {};
-    }
+std::optional<StereoDepthHit> DepthFrames::update(ID3D11Device* device, const DepthScene& scene, Time now) {
     if (job_ && !job_->submitted) {
         if (captures_[0].pending() && captures_[1].pending() &&
             same_image(job_->eyes[0], scene.eyes[0]) && same_image(job_->eyes[1], scene.eyes[1])) {
@@ -140,10 +136,6 @@ std::optional<StereoDepthHit> DepthFrames::update(ID3D11Device* device, const De
     const auto origin_change = std::hypot(old.x - current.x, old.y - current.y, old.z - current.z);
     if (direction_similarity < gaze_similarity || origin_change > maximum_origin_change) {
         return std::nullopt;
-    }
-    // Registration compares the hit to millimetre-scale connector coordinates.
-    if (stable_capture && direction_similarity >= 0.99999f && origin_change <= 0.004f) {
-        *stable_capture = match_->captured_at;
     }
     const auto ray = scene.ray;
     const auto depth = match_->distance;

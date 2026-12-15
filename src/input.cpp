@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <chrono>
 #include <cmath>
 #include <cwctype>
@@ -38,8 +39,7 @@ struct ReleaseDirectInput {
 template<class T>
 using DirectInputPtr = std::unique_ptr<T, ReleaseDirectInput>;
 
-enum Action : std::size_t { toggle, left_click, right_click, menu_recenter, menu_override,
-                           map_view, cockpit_view, action_count };
+enum Action : std::size_t { toggle, left_click, right_click, menu_recenter, menu_override, action_count };
 enum Modifier : unsigned {
     unmodified = 0, ctrl = 1, alt = 2, shift = 4,
     left_win = 8, right_win = 16, any_win = 32, left_alt = 64, right_alt = 128,
@@ -274,9 +274,7 @@ std::array<Binding, action_count> read_bindings(const IniDocument& config, Log l
         {"LeftClickKey", "LeftClickJoystick", factory_defaults::LeftClickKey, factory_defaults::LeftClickJoystick, "left click"},
         {"RightClickKey", "RightClickJoystick", factory_defaults::RightClickKey, factory_defaults::RightClickJoystick, "right click"},
         {"MenuRecenterKey", "MenuRecenterJoystick", factory_defaults::MenuRecenterKey, factory_defaults::MenuRecenterJoystick, "recenter menu"},
-        {"MenuOverrideKey", "MenuOverrideJoystick", factory_defaults::MenuOverrideKey, factory_defaults::MenuOverrideJoystick, "hold menu mapping"},
-        {"MapViewKey", "MapViewJoystick", factory_defaults::MapViewKey, factory_defaults::MapViewJoystick, "map view"},
-        {"CockpitViewKey", "CockpitViewJoystick", factory_defaults::CockpitViewKey, factory_defaults::CockpitViewJoystick, "return to cockpit"},
+        {"MenuOverrideKey", "MenuOverrideJoystick", factory_defaults::MenuOverrideKey, factory_defaults::MenuOverrideJoystick, "menu mapping override"},
     }};
     std::array<Binding, action_count> bindings{};
     for (std::size_t i = 0; i < bindings.size(); ++i) {
@@ -609,25 +607,26 @@ void JoystickRecorder::stop() noexcept {
 
 class Input::State {
 public:
-    State(const IniDocument& config, Log log) : log_(log), bindings_(read_bindings(config, log)) {}
+    State(const IniDocument& config, Log log)
+        : log_(log), bindings_(read_bindings(config, log)), menu_override_toggle_(read_menu_override_toggle(config)) {}
 
     bool enabled() const noexcept { return gaze_toggle_.enabled(); }
     bool gaze_latched() const noexcept { return gaze_toggle_.latched(); }
     bool focused() const noexcept { return window_ && GetForegroundWindow() == window_; }
-    bool menu_override_active() const noexcept { return focused() && held_[menu_override].active(); }
+    bool menu_override_active() const noexcept {
+        return focused() && (menu_override_toggle_ ? menu_override_latched_ : held_[menu_override].active());
+    }
+    void clear_menu_override() noexcept { menu_override_latched_ = false; }
     bool menu_recenter_held() const noexcept { return focused() && held_[menu_recenter].active(); }
     bool head_mouse_active() const noexcept {
         return (head_scrolling_ || head_drag_active()) && focused();
     }
     bool take_calibration_request() noexcept { return calibration_chord_.take_request() && focused(); }
     bool take_menu_recenter_request() noexcept { return std::exchange(recenter_requested_, false) && focused(); }
-    std::optional<PanelShortcut> take_panel_shortcut() noexcept {
-        const auto requested = std::exchange(panel_shortcut_, std::nullopt);
-        return focused() ? requested : std::nullopt;
-    }
 
     void reload(const IniDocument& config) {
         bindings_ = read_bindings(config, log_);
+        menu_override_toggle_ = read_menu_override_toggle(config);
         deactivate();
         if (!bindings_[toggle].keyboard.key && !bindings_[toggle].joystick) {
             if (gaze_toggle_.latched() && log_) {
@@ -639,7 +638,8 @@ public:
     }
 
     void update(bool allow_input, std::optional<CursorPosition> target, bool calibrating,
-                std::optional<HeadMouseSample> head_mouse) {
+                std::optional<HeadMouseSample> head_mouse, bool* deferred_move) {
+        if (deferred_move) *deferred_move = false;
         const HWND window = allow_input ? GetForegroundWindow() : nullptr;
         if (!window || !process_owns(window)) {
             deactivate();
@@ -678,10 +678,8 @@ public:
             if (held_[menu_recenter].pressed_since(prior[menu_recenter])) {
                 recenter_requested_ = true;
             }
-            if (held_[cockpit_view].pressed_since(prior[cockpit_view])) {
-                panel_shortcut_ = PanelShortcut::cockpit;
-            } else if (held_[map_view].pressed_since(prior[map_view])) {
-                panel_shortcut_ = PanelShortcut::map;
+            if (menu_override_toggle_ && held_[menu_override].pressed_since(prior[menu_override])) {
+                menu_override_latched_ = !menu_override_latched_;
             }
         }
         previous_ = levels;
@@ -704,7 +702,22 @@ public:
             target.reset();
             sent_cursor_move_ = false;
         }
-        update_mouse(target, reserved || calibrating, head_mouse);
+        update_mouse(target, reserved || calibrating, head_mouse, deferred_move);
+    }
+
+    // The frame callback can deliver only a move, never replay a button or poll bindings.
+    bool send_frame_move(CursorPosition target) {
+        if (!window_ || !enabled() || GetForegroundWindow() != window_ || pressed_buttons_ ||
+            pending_button_releases_ || head_scrolling_ || head_drag_active() || key_down(VK_LBUTTON) ||
+            key_down(VK_RBUTTON)) {
+            return false;
+        }
+        auto move = cursor_move(target, true);
+        if (!move || GetForegroundWindow() != window_ || SendInput(1, &*move, sizeof(INPUT)) != 1) {
+            return false;
+        }
+        sent_cursor_move_ = true;
+        return true;
     }
 
     void reset() noexcept {
@@ -713,6 +726,16 @@ public:
     }
 
 private:
+    static bool read_menu_override_toggle(const IniDocument& config) noexcept {
+        const auto value = config.get("Gaze", "MenuOverrideToggle");
+        if (!value) {
+            return factory_defaults::MenuOverrideToggle;
+        }
+        float enabled{};
+        const auto [end, error] = std::from_chars(value->data(), value->data() + value->size(), enabled);
+        return error == std::errc{} && end == value->data() + value->size() && enabled == 1.0f;
+    }
+
     bool head_drag_active() const noexcept {
         const bool bound_left = held_[left_click].active() &&
             (pressed_buttons_ & ~pending_button_releases_ & MOUSEEVENTF_LEFTUP) != 0;
@@ -726,7 +749,7 @@ private:
         gaze_toggle_.cancel_press();
         calibration_chord_.cancel();
         recenter_requested_ = false;
-        panel_shortcut_.reset();
+        clear_menu_override();
         reset_head_drag();
         reset_head_scroll();
         head_scrolling_ = false;
@@ -973,7 +996,7 @@ private:
     }
 
     void update_mouse(std::optional<CursorPosition> target, bool suppress_buttons,
-                      std::optional<HeadMouseSample> head_mouse) {
+                      std::optional<HeadMouseSample> head_mouse, bool* deferred_move = nullptr) {
         // Use each button's release flag to represent it in both masks.
         const DWORD desired = suppress_buttons ? 0 :
             (held_[left_click].active() ? MOUSEEVENTF_LEFTUP : 0) |
@@ -997,6 +1020,11 @@ private:
             reset_head_drag();
             reset_head_scroll();
             if (target) {
+                if (deferred_move && !with_button && !suppress_buttons && !pressed_buttons_ && !key_down(VK_LBUTTON) &&
+                    !key_down(VK_RBUTTON)) {
+                    *deferred_move = true;
+                    return;
+                }
                 move = cursor_move(*target, with_button);
             }
         }
@@ -1093,7 +1121,8 @@ private:
     double scroll_fractional_notches_{};
     bool head_scrolling_{};
     bool recenter_requested_{};
-    std::optional<PanelShortcut> panel_shortcut_;
+    bool menu_override_toggle_{};
+    bool menu_override_latched_{};
     bool physical_left_down_{};
     bool sent_cursor_move_{};
     bool reported_joysticks_{};
@@ -1131,12 +1160,12 @@ bool Input::take_menu_recenter_request() noexcept {
     return state_->take_menu_recenter_request();
 }
 
-std::optional<PanelShortcut> Input::take_panel_shortcut() noexcept {
-    return state_->take_panel_shortcut();
-}
-
 bool Input::menu_override_active() const noexcept {
     return state_->menu_override_active();
+}
+
+void Input::clear_menu_override() noexcept {
+    state_->clear_menu_override();
 }
 
 bool Input::menu_recenter_held() const noexcept {
@@ -1148,9 +1177,11 @@ void Input::reload(const IniDocument& config) {
 }
 
 void Input::update(bool allow_input, std::optional<CursorPosition> target, bool calibrating,
-                   std::optional<HeadMouseSample> head_mouse) {
-    state_->update(allow_input, target, calibrating, head_mouse);
+                   std::optional<HeadMouseSample> head_mouse, bool* deferred_move) {
+    state_->update(allow_input, target, calibrating, head_mouse, deferred_move);
 }
+
+bool Input::send_frame_move(CursorPosition target) { return state_->send_frame_move(target); }
 
 void Input::reset() noexcept {
     state_->reset();

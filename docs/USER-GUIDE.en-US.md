@@ -7,7 +7,7 @@
 1. Enable and calibrate eye tracking in your headset software. Start DCS in its OpenXR VR mode and enable **Use Mouse** in the DCS VR settings.
 2. Close DCS and open the standalone DCS Eyes EXE as your regular Windows user. Under **Setup**, choose **Install DCS Eyes** or **Update DCS Eyes**.
 3. If DCS uses a custom Saved Games profile, choose **Advanced → Installation options → Choose DCS profile** before installing. Select the profile folder itself.
-4. Start DCS in VR. The **Setup guide** marks the next step with an orange border. Keep the game window in the foreground while using gaze to control the mouse. DCS Eyes can run with the settings window closed.
+4. Start DCS in VR. The **Setup guide** marks the next step with an orange border. After connecting, the **DCS connection** card shows whether the runtime exposes OpenXR Gaze Interaction and whether tracked gaze has been received. Keep the game window in the foreground while using gaze to control the mouse. DCS Eyes can run with the settings window closed.
 
 ## Set your controls
 
@@ -30,21 +30,29 @@ Both mouse buttons work with gaze control off. In that mode, hold the left butto
 
 1. Enter DCS in VR and turn on gaze control with a short press.
 2. Hold both mouse bindings together for about three seconds. Release them when the guide appears.
-3. Look steadily at each dot until the tone signals completion. The guide shows nine dots, one at a time. Use the gaze control binding to cancel.
+3. Follow each cyan dot as it shrinks, then keep your gaze on the small center until the tone. The guide shows nine dots, one at a time. If your gaze moves too much during a point, its animation restarts. Use the gaze control binding to cancel.
 
 DCS Eyes saves a successful calibration automatically and shows **Calibrated** in **Setup → VR calibration**. Recalibrate when the headset fit changes. For manual adjustment, open **Advanced → Headset calibration**. Select **Reload settings** to read the latest fit and **Save changes** to apply your edits.
 
 ## Aim at cockpit controls
 
-**Snap to nearby cockpit controls** and **Stereo depth correction** are enabled by default. When you look near a mapped switch or knob, DCS Eyes places the mouse over it. On a fresh airborne start, standard gaze aiming is available while the cockpit pose is being measured.
+**Snap to nearby cockpit controls** and **Stereo depth correction** are enabled by default. When you look near a mapped switch or knob, DCS Eyes places the mouse over it. Snapping starts once DCS Eyes has matched the cockpit camera with the aircraft position and attitude. Standard gaze aiming is available while it acquires the seat reference.
 
 Use **Advanced → Cockpit behavior** to change either switch, adjust the snap angle, or open **Manage aircraft maps**. You can import a cockpit JSON, export an installed aircraft module, or save a copy of an existing map.
 
+### Recenter the cockpit view
+
+VR recenter starts a new alignment. Markers may briefly disappear, especially during rapid changes in motion. A sustained ground turn, even a slow one, can give a persistent offset after recentering. This is a known limitation.
+
+1. Wait for straight, steady motion or, preferably, stop on the ground.
+2. Sit normally and recenter once more. Wait for markers to return.
+3. Check alignment at several separated locations. If markers remain offset, disable snapping until you can realign.
+
 ### Use in-mission panels
 
-When DCS draws menus into the stereo projection, **Advanced → In-mission panels** has separate X and Y scales for pause, loadout, and F10. Increase a scale if the cursor falls short of the target along that axis. These values leave the main-menu and cockpit calibration in place.
+When DCS draws the pause menu into the stereo projection, use the X and Y scales under **Advanced → Menu mapping** to tune the cursor. Increase a scale if the cursor falls short of the target along that axis.
 
-Under **Advanced → Menu shortcuts**, match **Open F10 map** and **Return to cockpit** to the corresponding DCS shortcuts (usually `F10` and `F1`). DCS Eyes follows those inputs to switch mapping. For loadout, the game hook follows dialog visibility when DCS exposes it. **Hold menu mapping** is available for a temporary switch.
+For a panel that ignores head movement, bind and hold **Menu mapping override** while using it. If you enable **Toggle menu mapping instead of holding**, press the binding when you open the panel and again when you close it.
 
 ## Reset settings
 
@@ -54,7 +62,7 @@ Open **Advanced → Configuration → Reset config** and confirm to clear bindin
 
 - **DCS is connected but the cursor is idle.** Check that eye tracking is on, **Use Mouse** is enabled, and the DCS window and headset are focused. Tap your gaze control binding and check **Diagnostics → Live status**.
 - **The cockpit controls do not snap.** Enter the cockpit and check the status in **Diagnostics**. In multiplayer, snapping depends on the server allowing ownship export. For unsupported aircraft, check your aircraft maps.
-- **You want to see what the plugin sees.** Use **Diagnostics → Headset overlays** and save. Cyan dots are available controls, the green ring is the selected control, and the magenta cross is the unsnapped aim. **Show depth in VR** adds a distance readout.
+- **You want to see what the plugin sees.** Use **Diagnostics → Headset overlays** and save. In the snapping view, cyan dots are available controls, the green ring is the selected control, and the magenta cross is the unsnapped aim. **Show gaze target in VR** adds a separate magenta cross on a plane one metre in front of the headset. **Show depth in VR** adds a distance readout.
 - **An in-cockpit menu ignores head movement.** Enable **Show menu surfaces in VR** and save. The upper-right readout shows the layer counts submitted by DCS, the active mapping, and why each listed quad or cylinder was rejected or selected. Compare the counts with the panel closed and open. If both **Quad** and **Cylinder** stay at zero, DCS Eyes received no separate quad or cylinder for that panel.
 - **You need to share a log.** Choose **Diagnostics → Open log**. The diagnostic file includes UTC timestamps, the plugin version, and mission boundaries.
 

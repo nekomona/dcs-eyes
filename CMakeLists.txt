@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.24)
-project(DcsEyes VERSION 1.12.8 LANGUAGES CXX)
-set(DCS_EYES_LAYER_VERSION 41)
+project(DcsEyes VERSION 1.13.0 LANGUAGES CXX)
+set(DCS_EYES_LAYER_VERSION 43)
 
 if(NOT WIN32)
     message(FATAL_ERROR "DCS Eyes requires Windows.")
@@ -44,7 +44,7 @@ set(jsoncpp_source "${openxr_headers_SOURCE_DIR}/src/external/jsoncpp")
 add_library(cockpit_json STATIC "${jsoncpp_source}/src/lib_json/json_reader.cpp"
     "${jsoncpp_source}/src/lib_json/json_value.cpp" "${jsoncpp_source}/src/lib_json/json_writer.cpp")
 target_include_directories(cockpit_json SYSTEM PUBLIC "${jsoncpp_source}/include")
-add_library(cockpit_snap_model OBJECT src/cockpit_catalog.cpp src/cockpit_snap.cpp src/cockpit_pose_holdover.cpp)
+add_library(cockpit_snap_model OBJECT src/cockpit_catalog.cpp src/cockpit_snap.cpp src/cockpit_pose.cpp)
 target_compile_features(cockpit_snap_model PUBLIC cxx_std_20)
 target_include_directories(cockpit_snap_model PUBLIC src)
 target_link_libraries(cockpit_snap_model PUBLIC cockpit_json)

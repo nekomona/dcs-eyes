@@ -101,6 +101,7 @@ public:
                                                  std::optional<XrVector3f> raw_in_view,
                                                  std::optional<XrVector3f> picked_in_view,
                                                  std::size_t layer_budget) noexcept;
+    const XrCompositionLayerQuad* draw_gaze_target(XrSpace view, XrVector3f point_in_view) noexcept;
     bool failed() const noexcept;
 
     // Serialize with draw and call before destroying the XR session and VIEW space.
