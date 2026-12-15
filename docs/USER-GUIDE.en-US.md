@@ -36,11 +36,11 @@ DCS Eyes saves a successful calibration automatically and shows **Calibrated** i
 
 ## Aim at cockpit controls
 
-**Snap to nearby cockpit controls** and **Stereo depth correction** are enabled by default. When you look near a mapped switch or knob, DCS Eyes places the mouse over it. Snapping starts once DCS Eyes has matched the cockpit camera with the aircraft position and attitude. Standard gaze aiming is available while it acquires the seat reference.
+**Snap to nearby cockpit controls** and **Stereo depth correction** are enabled by default. When you look near a mapped switch or knob, DCS Eyes places the mouse over it. Snapping starts once DCS Eyes has matched the cockpit camera with the aircraft position and attitude.
 
-Use **Advanced → Cockpit behavior** to change either switch, adjust the snap angle, or open **Manage aircraft maps**. You can import a cockpit JSON, export an installed aircraft module, or save a copy of an existing map.
+Under **Advanced → Cockpit behavior**, enable **Only Controls When in Cockpit** to limit gaze aiming to mapped controls. With snapping on, short-press the mode switch to turn on this behavior. When there is no snap target, DCS Eyes parks the cursor in an upper corner of the DCS window. Hold the mode switch for free aiming. This option is off by default.
 
-To remove a custom map, select it and choose **Delete selected JSON**. If a bundled map exists for that aircraft, it becomes active again.
+Open **Manage aircraft maps** to import a cockpit JSON, export an installed aircraft module, or save a copy of an existing map. To pick up the corrected cockpit origin in an existing UH-60L or TF-51D custom map, use **Export DCS module** again. For TF-51D, you can also use **Delete selected JSON** to revert to the updated bundled map.
 
 ### Recenter the cockpit view
 

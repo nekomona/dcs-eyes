@@ -25,6 +25,7 @@
     "PauseMenuScaleX": 1,
     "PauseMenuScaleY": 1,
     "CockpitSnap": true,
+    "OnlyCockpitControls": false,
     "CockpitSnapDegrees": 1.5,
     "CockpitSnapGainX": 1.51,
     "CockpitSnapGainY": 1.13,

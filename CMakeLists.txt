@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.24)
-project(DcsEyes VERSION 1.13.1 LANGUAGES CXX)
-set(DCS_EYES_LAYER_VERSION 44)
+project(DcsEyes VERSION 1.13.2 LANGUAGES CXX)
+set(DCS_EYES_LAYER_VERSION 45)
 
 if(NOT WIN32)
     message(FATAL_ERROR "DCS Eyes requires Windows.")

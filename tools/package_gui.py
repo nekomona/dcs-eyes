@@ -30,6 +30,7 @@ def package(dll, manifest, settings, cockpits, json_license, work, output, name)
         "--icon", str(icon), "--add-data", f"{icon}{os.pathsep}.",
         "--specpath", str(work), "--add-data", f"{payload}{os.pathsep}payload",
         "--paths", str(exporter), "--add-data", f"{exporter / 'dump_elements.lua'}{os.pathsep}.",
+        "--recursive-copy-metadata", "luaparser",
         str(gui / "dcs_eyes_gui.py"),
     ], cwd=root, env=environment, check=True)
 

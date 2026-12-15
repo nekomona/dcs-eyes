@@ -74,6 +74,7 @@ SHOW_MENU_SURFACES_SETTING = ("Gaze", "ShowMenuSurfacesInVr")
 SHOW_GAZE_TARGET_SETTING = ("Gaze", "ShowGazeTargetInVr")
 MENU_OVERRIDE_TOGGLE_SETTING = ("Gaze", "MenuOverrideToggle")
 COCKPIT_SNAP_SETTING = ("Gaze", "CockpitSnap")
+ONLY_COCKPIT_CONTROLS_SETTING = ("Gaze", "OnlyCockpitControls")
 COCKPIT_SNAP_DEGREES_SETTING = ("Gaze", "CockpitSnapDegrees")
 SHOW_COCKPIT_SNAP_SETTING = ("Gaze", "ShowCockpitSnapInVr")
 DEFAULTS = {
@@ -964,6 +965,7 @@ class SettingsWindow:
         self.show_gaze_target_in_vr = tk.BooleanVar(value=setting_enabled(DEFAULTS[SHOW_GAZE_TARGET_SETTING]))
         self.menu_override_toggle = tk.BooleanVar(value=setting_enabled(DEFAULTS[MENU_OVERRIDE_TOGGLE_SETTING]))
         self.cockpit_snap = tk.BooleanVar(value=setting_enabled(DEFAULTS[COCKPIT_SNAP_SETTING]))
+        self.only_cockpit_controls = tk.BooleanVar(value=setting_enabled(DEFAULTS[ONLY_COCKPIT_CONTROLS_SETTING]))
         self.cockpit_snap_degrees = tk.StringVar(value=DEFAULTS[COCKPIT_SNAP_DEGREES_SETTING])
         self.show_cockpit_snap = tk.BooleanVar(value=setting_enabled(DEFAULTS[SHOW_COCKPIT_SNAP_SETTING]))
         self.baseline = None
@@ -1297,6 +1299,10 @@ class SettingsWindow:
         cockpit = self.section(page, "Cockpit behavior")
         ttk.Checkbutton(cockpit, text=self.tr("Snap to nearby cockpit controls"), variable=self.cockpit_snap,
                         style="Card.TCheckbutton").pack(anchor="w")
+        ttk.Checkbutton(cockpit, text=self.tr("Only Controls When in Cockpit"), variable=self.only_cockpit_controls,
+                        style="Card.TCheckbutton").pack(anchor="w")
+        ttk.Label(cockpit, text=self.tr("With snapping on, a short press limits gaze to controls. Hold the mode switch to aim freely."),
+                  style="Muted.Card.TLabel", wraplength=590).pack(anchor="w", pady=(0, 4))
         ttk.Checkbutton(cockpit, text=self.tr("Stereo depth correction"), variable=self.cockpit_depth_correction,
                         style="Card.TCheckbutton").pack(anchor="w")
         fields = ttk.Frame(cockpit, style="Card.TFrame")
@@ -1865,6 +1871,7 @@ class SettingsWindow:
         self.show_gaze_target_in_vr.set(setting_enabled(values[SHOW_GAZE_TARGET_SETTING]))
         self.menu_override_toggle.set(setting_enabled(values[MENU_OVERRIDE_TOGGLE_SETTING]))
         self.cockpit_snap.set(setting_enabled(values[COCKPIT_SNAP_SETTING]))
+        self.only_cockpit_controls.set(setting_enabled(values[ONLY_COCKPIT_CONTROLS_SETTING]))
         self.cockpit_snap_degrees.set(values[COCKPIT_SNAP_DEGREES_SETTING])
         self.show_cockpit_snap.set(setting_enabled(values[SHOW_COCKPIT_SNAP_SETTING]))
         self.baseline = self.form_values()
@@ -1887,6 +1894,7 @@ class SettingsWindow:
         values[SHOW_GAZE_TARGET_SETTING] = self.show_gaze_target_in_vr.get()
         values[MENU_OVERRIDE_TOGGLE_SETTING] = self.menu_override_toggle.get()
         values[COCKPIT_SNAP_SETTING] = self.cockpit_snap.get()
+        values[ONLY_COCKPIT_CONTROLS_SETTING] = self.only_cockpit_controls.get()
         values[COCKPIT_SNAP_DEGREES_SETTING] = self.cockpit_snap_degrees.get()
         values[SHOW_COCKPIT_SNAP_SETTING] = self.show_cockpit_snap.get()
         return values
@@ -1923,6 +1931,7 @@ class SettingsWindow:
             for key in (SHOW_GAZE_TARGET_SETTING, MENU_OVERRIDE_TOGGLE_SETTING):
                 values[key] = "1" if raw[key] else "0"
             values[COCKPIT_SNAP_SETTING] = "1" if raw[COCKPIT_SNAP_SETTING] else "0"
+            values[ONLY_COCKPIT_CONTROLS_SETTING] = "1" if raw[ONLY_COCKPIT_CONTROLS_SETTING] else "0"
             values[SHOW_COCKPIT_SNAP_SETTING] = "1" if raw[SHOW_COCKPIT_SNAP_SETTING] else "0"
             label = "Snap angle"
             values[COCKPIT_SNAP_DEGREES_SETTING] = validate_gaze(raw[COCKPIT_SNAP_DEGREES_SETTING], 0.0, 10.0, self.tr)

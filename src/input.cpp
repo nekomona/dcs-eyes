@@ -1,5 +1,6 @@
 #include "input.hpp"
 #include "dcs_eyes_defaults.hpp"
+#include "gaze_toggle.hpp"
 #include "settings_ini.hpp"
 
 #ifndef WIN32_LEAN_AND_MEAN
@@ -81,31 +82,6 @@ struct HeldBinding {
     bool pressed_since(const HeldBinding& previous) const noexcept {
         return (key && !previous.key) || (joystick && !previous.joystick);
     }
-};
-
-class GazeToggle {
-public:
-    bool enabled() const noexcept { return latched_ || pressed_at_.has_value(); }
-    bool latched() const noexcept { return latched_; }
-
-    void update(bool held, bool disconnected, Clock::time_point now) noexcept {
-        if (held) {
-            if (!pressed_at_) {
-                pressed_at_ = now;
-            }
-        } else if (pressed_at_) {
-            if (!disconnected) {
-                latched_ = now - *pressed_at_ < std::chrono::milliseconds(500) && !latched_;
-            }
-            cancel_press();
-        }
-    }
-
-    void cancel_press() noexcept { pressed_at_.reset(); }
-
-private:
-    bool latched_{};
-    std::optional<Clock::time_point> pressed_at_;
 };
 
 class CalibrationChord {
@@ -637,13 +613,13 @@ public:
         selected_joysticks_ = {};
     }
 
-    void update(bool allow_input, std::optional<CursorPosition> target, bool calibrating,
-                std::optional<HeadMouseSample> head_mouse, bool* deferred_move) {
+    std::optional<CursorPosition> update(bool allow_input, std::optional<CursorPosition> target, bool calibrating,
+        std::optional<HeadMouseSample> head_mouse, bool* deferred_move, bool park_on_miss) {
         if (deferred_move) *deferred_move = false;
         const HWND window = allow_input ? GetForegroundWindow() : nullptr;
         if (!window || !process_owns(window)) {
             deactivate();
-            return;
+            return std::nullopt;
         }
 
         const bool same_window = window == window_;
@@ -698,11 +674,15 @@ public:
             held_[left_click] = {};
             held_[right_click] = {};
         }
-        if (calibrating || !enabled() || !target) {
+        const bool park = !calibrating && gaze_toggle_.should_park(park_on_miss);
+        if (calibrating || !enabled() || park) {
             target.reset();
+        }
+        if (!target) {
             sent_cursor_move_ = false;
         }
-        update_mouse(target, reserved || calibrating, head_mouse, deferred_move);
+        update_mouse(target, reserved || calibrating, head_mouse, deferred_move, park);
+        return target;
     }
 
     // The frame callback can deliver only a move, never replay a button or poll bindings.
@@ -909,6 +889,41 @@ private:
         return mouse_event(move_flags, normalized_pixel(point.x, x, width), normalized_pixel(point.y, y, height));
     }
 
+    std::optional<std::pair<INPUT, CursorPosition>> park_cursor_move() const {
+        const PhysicalPixels pixels;
+        RECT client{};
+        POINT origin{};
+        if (!GetClientRect(window_, &client) || client.right < 2 || client.bottom < 2 ||
+            !ClientToScreen(window_, &origin)) {
+            return std::nullopt;
+        }
+        RECT bounds{origin.x, origin.y, origin.x + client.right, origin.y + client.bottom};
+        RECT clip{};
+        if (GetClipCursor(&clip) && !IntersectRect(&bounds, &bounds, &clip)) {
+            return std::nullopt;
+        }
+        const auto width = bounds.right - bounds.left - 1;
+        const auto height = bounds.bottom - bounds.top - 1;
+        // Prefer an upper corner so both axes carry the VR cursor away from the controls.
+        // Inset from the exact border and try nearby points if an overlay covers a corner.
+        const auto inset_x = std::min(2L, width / 2);
+        const auto inset_y = std::min(2L, height / 2);
+        for (const LONG y : {bounds.top + inset_y, bounds.top + std::max(inset_y, height / 25),
+                             bounds.top + std::max(inset_y, height / 10)}) {
+            for (const LONG x : {bounds.right - 1 - inset_x, bounds.left + inset_x, bounds.left + width / 2}) {
+                const POINT point{x, y};
+                if (MonitorFromPoint(point, MONITOR_DEFAULTTONULL)) {
+                    if (const auto event = screen_cursor_move(point, true)) {
+                        return std::pair{*event, CursorPosition{
+                            static_cast<float>(x - origin.x) / (client.right - 1),
+                            static_cast<float>(y - origin.y) / (client.bottom - 1)}};
+                    }
+                }
+            }
+        }
+        return std::nullopt;
+    }
+
     void reset_head_drag() noexcept {
         drag_head_.reset();
         drag_fractional_pixels_ = {};
@@ -995,8 +1010,8 @@ private:
         return wheel;
     }
 
-    void update_mouse(std::optional<CursorPosition> target, bool suppress_buttons,
-                      std::optional<HeadMouseSample> head_mouse, bool* deferred_move = nullptr) {
+    void update_mouse(std::optional<CursorPosition>& target, bool suppress_buttons,
+                      std::optional<HeadMouseSample> head_mouse, bool* deferred_move, bool park) {
         // Use each button's release flag to represent it in both masks.
         const DWORD desired = suppress_buttons ? 0 :
             (held_[left_click].active() ? MOUSEEVENTF_LEFTUP : 0) |
@@ -1019,7 +1034,12 @@ private:
         } else {
             reset_head_drag();
             reset_head_scroll();
-            if (target) {
+            if (park) {
+                if (const auto parking = park_cursor_move()) {
+                    move = parking->first;
+                    target = parking->second;
+                }
+            } else if (target) {
                 if (deferred_move && !with_button && !suppress_buttons && !pressed_buttons_ && !key_down(VK_LBUTTON) &&
                     !key_down(VK_RBUTTON)) {
                     *deferred_move = true;
@@ -1028,7 +1048,7 @@ private:
                 move = cursor_move(*target, with_button);
             }
         }
-        if (presses != 0 && !move && !cursor_over_game()) {
+        if (presses != 0 && !move && (park || !cursor_over_game())) {
             // Require a fresh press when the cursor returns to DCS.
             if (presses & MOUSEEVENTF_LEFTUP) {
                 held_[left_click] = {};
@@ -1176,9 +1196,9 @@ void Input::reload(const IniDocument& config) {
     state_->reload(config);
 }
 
-void Input::update(bool allow_input, std::optional<CursorPosition> target, bool calibrating,
-                   std::optional<HeadMouseSample> head_mouse, bool* deferred_move) {
-    state_->update(allow_input, target, calibrating, head_mouse, deferred_move);
+std::optional<CursorPosition> Input::update(bool allow_input, std::optional<CursorPosition> target, bool calibrating,
+    std::optional<HeadMouseSample> head_mouse, bool* deferred_move, bool park_on_miss) {
+    return state_->update(allow_input, target, calibrating, head_mouse, deferred_move, park_on_miss);
 }
 
 bool Input::send_frame_move(CursorPosition target) { return state_->send_frame_move(target); }

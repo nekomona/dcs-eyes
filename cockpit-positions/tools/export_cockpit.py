@@ -12,6 +12,7 @@ The controls come from the module's own cockpit scripts, executed unmodified by 
 interpreter (dump_elements.lua): name, hint, device, command numbers and animation arguments.
 The positions come from the cockpit model file (edm_reader.py): each control's name is a
 connector of the model. The eye point of each seat comes from the module's Views.lua.
+For verified seat and model layouts, an explicit main panel origin takes precedence.
 
 Positions are in the frame of the cockpit model, in metres: x forward, y up, z to the right.
 The eye points are given in the same frame, so the head offset to a control is the control
@@ -46,6 +47,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import edm_reader  # noqa: E402
+from panel_origin import PANEL_SEATS, panel_origin  # noqa: E402
 
 COMMON_COCKPIT_SCRIPTS = os.path.join("Scripts", "Aircrafts", "_Common", "Cockpit")
 FRAME = {
@@ -303,7 +305,11 @@ def export_aircraft(dcs, module, name):
     result = {"format": "dcs-cockpit-controls/1", "aircraft": name, "module_folder": folder,
               "unit_type": read_unit_type(folder), "frame": FRAME}
     table = read_controls(dcs, folder)
-    model_file = read_model_file(folder)
+    result["seats"] = table["seats"] if table else []
+    controls_script = table["script"] if table else None
+    unit_type = result["unit_type"]
+    panel_model, origin = panel_origin(folder, unit_type, controls_script, search)
+    model_file = panel_model or read_model_file(folder)
     model = None
     if model_file:
         try:
@@ -311,9 +317,12 @@ def export_aircraft(dcs, module, name):
         except edm_reader.EdmError as error:
             result["model_error"] = str(error)
 
-    result["seats"] = table["seats"] if table else []
+    if model is not None and origin is not None:
+        for seat in result["seats"]:
+            if seat["seat"] in PANEL_SEATS[unit_type]:
+                seat["cockpit_local_point"] = origin.copy()
     result["sources"] = {
-        "controls": table["script"] if table else None,
+        "controls": controls_script,
         "model": model_file,
         "views": os.path.join(folder, "Views.lua") if result["seats"] else None,
     }

@@ -2,6 +2,7 @@
 #include "cursor_reprojection.hpp"
 #include "frame_dispatch.hpp"
 #include "fixation.hpp"
+#include "gaze_toggle.hpp"
 
 #include <array>
 #include <cmath>
@@ -17,6 +18,30 @@ constexpr CursorPosition default_center{0.5f + factory_defaults::OffsetX, 0.5f +
 constexpr GazeSettings neutral_projection{.offset_x = 0, .offset_y = 0, .scale_x = 1, .scale_y = 1};
 
 bool close(float a, float b) { return std::abs(a - b) < 0.0001f; }
+
+bool cockpit_controls_only() {
+    using namespace std::chrono_literals;
+    GazeToggle mode;
+    const GazeToggle::Clock::time_point start{};
+
+    if (mode.should_park(true)) {
+        return false;
+    }
+    mode.update(true, false, start);
+    if (!mode.enabled() || mode.should_park(true)) {
+        return false;
+    }
+    mode.update(false, false, start + 100ms);
+    if (!mode.should_park(true) || mode.should_park(false)) {
+        return false;
+    }
+    mode.update(true, false, start + 200ms);
+    if (!mode.enabled() || mode.should_park(true)) {
+        return false;
+    }
+    mode.update(false, false, start + 800ms);
+    return !mode.enabled() && !mode.should_park(true);
+}
 
 bool tracking_fixation() {
     Fixation filter;
@@ -357,6 +382,10 @@ int main() {
     }
     if (!first_absolute_target()) {
         std::cerr << "First target depends on the previous preview position\n";
+        return 1;
+    }
+    if (!cockpit_controls_only()) {
+        std::cerr << "Cockpit-only cursor handling changed the mode-switch behavior\n";
         return 1;
     }
     if (!tracking_fixation()) {

@@ -23,7 +23,7 @@ ctest --test-dir build -C Release --output-on-failure
 cmake --install build --config Release --prefix build/package
 ```
 
-To build the standalone EXE, install PyInstaller in the CMake Python environment and run `cmake --build build --config Release --target standalone_gui`.
+To build the standalone EXE, run `python -m pip install PyInstaller==6.16.0 luaparser==4.2.0` in the CMake Python environment, then run `cmake --build build --config Release --target standalone_gui`. Running the GUI or cockpit exporter from source also requires `luaparser`.
 
 Edit [dcs-eyes-defaults.json](dcs-eyes-defaults.json) to change the defaults for a build. CMake generates the installer INI and the native layer's fallback values from it. The standalone EXE includes the JSON for the GUI and **Reset config**. Installed users continue to edit `dcs-eyes.ini`, and upgrades keep saved settings.
 
@@ -103,7 +103,7 @@ Under **Diagnostics → Headset overlays**, select **Show depth in VR** and save
 
 ### Cockpit snapping
 
-Cockpit snapping uses paired camera registration. The Saved Games hook pairs the current camera with the preceding aircraft position and attitude. Install the matching hook and layer together. DCS must allow ownship export for the session. While the layer waits for reliable pairs, gaze aiming is available without snapping.
+Cockpit snapping uses paired camera registration. The Saved Games hook pairs the current camera with the preceding aircraft position and attitude. Install the matching hook and layer together. DCS must allow ownship export for the session. With **Only Controls When in Cockpit** off, gaze aiming remains available while the layer waits for reliable pairs.
 
 For fine tuning, the optional `[Gaze]` key `CursorWaitWeight` accepts 0–1 (default `0.5`). It blends two projections of the same snapped point: 0 uses the requested application view and 1 the fresh frame wait when both are valid. The midpoint reduced visible lead/lag in testing; small alternating cursor errors can remain when turning your head. This setting does not change gaze calibration or the snap radius.
 

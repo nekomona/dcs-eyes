@@ -74,8 +74,8 @@ public:
     bool take_calibration_request() noexcept;
     bool take_menu_recenter_request() noexcept;
     void reload(const IniDocument& config);
-    void update(bool allow_input, std::optional<CursorPosition> target, bool calibrating = false,
-                std::optional<HeadMouseSample> head_mouse = std::nullopt, bool* deferred_move = nullptr);
+    std::optional<CursorPosition> update(bool allow_input, std::optional<CursorPosition> target, bool calibrating = false,
+        std::optional<HeadMouseSample> head_mouse = std::nullopt, bool* deferred_move = nullptr, bool park_on_miss = false);
     bool send_frame_move(CursorPosition target);
     void reset() noexcept;
 

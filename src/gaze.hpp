@@ -31,6 +31,7 @@ struct GazeSettings {
     std::array<float, 2> pause_menu_scale{factory_defaults::PauseMenuScaleX, factory_defaults::PauseMenuScaleY};
     bool show_gaze_target_in_vr{factory_defaults::ShowGazeTargetInVr};
     float cursor_wait_weight{0.5f};
+    bool only_cockpit_controls{factory_defaults::OnlyCockpitControls};
 };
 
 // Both coordinates refer to the same selected point. No prior target or

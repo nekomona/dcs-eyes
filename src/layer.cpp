@@ -162,6 +162,7 @@ GazeSettings read_gaze_settings(const IniDocument& config) {
          read("PauseMenuScaleY", defaults.pause_menu_scale[1], 0.1f, 10.0f)},
         read("ShowGazeTargetInVr", defaults.show_gaze_target_in_vr, 0.0f, 1.0f) == 1.0f,
         read("CursorWaitWeight", defaults.cursor_wait_weight, 0.0f, 1.0f),
+        read("OnlyCockpitControls", defaults.only_cockpit_controls, 0.0f, 1.0f) == 1.0f,
     };
 }
 
@@ -2567,8 +2568,10 @@ XRAPI_ATTR XrResult XRAPI_CALL end_frame(XrSession handle, const XrFrameEndInfo*
                     }
                 }
             }
-            session->input->update(interactive && !recording_now, was_enabled ? cursor : gaze.target,
-                                   session->calibrating(now), head_mouse, use_frame ? &deferred : nullptr);
+            const bool park_on_miss = session->settings.only_cockpit_controls && session->cockpit_snap_enabled() &&
+                gaze.view == GazeView::cockpit && !gaze.snap_picked;
+            const auto input_target = session->input->update(interactive && !recording_now, was_enabled ? cursor : gaze.target,
+                session->calibrating(now), head_mouse, use_frame ? &deferred : nullptr, park_on_miss);
             if (deferred) {
                 session->pending_move.queue(Session::FrameMove{*gaze.snap_picked,
                                                                *gaze.snap_head,
@@ -2610,6 +2613,9 @@ XRAPI_ATTR XrResult XRAPI_CALL end_frame(XrSession handle, const XrFrameEndInfo*
                 if (gaze.target) {
                     cursor = session->filter.update(*gaze.target, info->displayTime, smoothing);
                 }
+            }
+            if (input_target) {
+                cursor = input_target;
             }
             if (preview) {
                 if (interactive) {

@@ -253,7 +253,8 @@ bool sparse_pose_grid() {
     auto sample = level_hornet();
     sample.aircraft = "TF-51D";
     sample.previous_position = {};
-    sample.camera_position = {-1.475, 0.718, 0.0};
+    // The default eye position relative to the explicit main panel origin.
+    sample.camera_position = {-1.574, 0.775, 0.0};
     sample.arguments = {{180, 0.5f}, {181, 0.0f}, {182, 0.0f}, {189, 0.0f}};
     if (!at(find_point(build_cockpit_points(sample), "pnt_176"), {0.0975f, -0.58415f, -0.7838f})) {
         return false;

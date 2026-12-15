@@ -141,7 +141,7 @@ if (-not $LayerOnly) {
     $sourceTools = Join-Path $PackageDirectory 'cockpit_exporter'
     $destinationTools = Join-Path $installDirectory 'cockpit_exporter'
     [void][IO.Directory]::CreateDirectory($destinationTools)
-    foreach ($name in @('export_cockpit.py', 'edm_reader.py', 'dump_elements.lua')) {
+    foreach ($name in @('export_cockpit.py', 'edm_reader.py', 'panel_origin.py', 'dump_elements.lua')) {
         Write-DcsEyesFile (Join-Path $destinationTools $name) {
             param($stage)
             [IO.File]::Copy((Join-Path $sourceTools $name), $stage)

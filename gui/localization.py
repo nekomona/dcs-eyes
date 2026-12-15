@@ -91,6 +91,8 @@ ZH_CN = {
     "Tap Gaze control to turn it on or off. Hold it to use gaze temporarily.": "短按「视线控制」切换开关，长按时临时启用。",
     "Use the same VR recenter shortcut here and in DCS.": "请将「VR 菜单回中」设为与 DCS 中相同的快捷键。",
     "Snap to nearby cockpit controls": "自动吸附到视线附近的座舱控件",
+    "Only Controls When in Cockpit": "座舱内仅瞄准控件",
+    "With snapping on, a short press limits gaze to controls. Hold the mode switch to aim freely.": "开启吸附后，短按模式键开启的视线瞄准仅对准控件。按住模式键可自由瞄准。",
     "Action": "操作",
     "Keyboard shortcut": "键盘快捷键",
     "Joystick": "摇杆",
