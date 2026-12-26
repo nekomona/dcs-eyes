@@ -333,7 +333,8 @@ def _material(reader):
     """A material: a list of key/value pairs where the key tells the type of the value."""
     for _ in range(reader.u32()):
         key = reader.text()
-        if key in ("BLENDING", "CULLING", "SHADOWS"):
+        # The F-14 cockpit models store DECAL as one byte, before the next material.
+        if key in ("BLENDING", "CULLING", "SHADOWS", "DECAL"):
             reader.u8()
         elif key in ("DEPTH_BIAS", "FLAGS"):
             reader.u32()

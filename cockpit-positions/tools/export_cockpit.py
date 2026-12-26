@@ -11,7 +11,8 @@ For every aircraft module of a DCS World installation this writes:
 The controls come from the module's own cockpit scripts, executed unmodified by the game's Lua
 interpreter (dump_elements.lua): name, hint, device, command numbers and animation arguments.
 The positions come from the cockpit model file (edm_reader.py): each control's name is a
-connector of the model. Try the module's Views.lua first, then local view scripts.
+connector of the model. Try the module's Views.lua first, then local view scripts and a
+registered CoreMods companion. F14 and L-39C are exported per registered aircraft type.
 For verified seat and model layouts, an explicit main panel origin takes precedence.
 
 Positions are in the frame of the cockpit model, in metres: x forward, y up, z to the right.
@@ -40,10 +41,13 @@ import itertools
 import json
 import math
 import os
+from pathlib import Path
 import re
 import subprocess
 import sys
 import time
+
+from luaparser import ast, astnodes as lua
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -129,6 +133,85 @@ def read_unit_type(module):
     return None
 
 
+# Reviewed branches of each module's mainpanel_init.lua. A module folder is not a
+# usable aircraft alias when its variants have different geometry or switches.
+VARIANT_MODELS = {
+    "f14": {"F-14A-95-GR": "F14A_Early_Cockpit", "F-14A-135-GR-Early": "F14A_Early_Cockpit",
+            "F-14A-135-GR": "F14A_Cockpit", "F-14B": "F14B_Cockpit"},
+    "l-39c": {"L-39C": "Cockpit_L-39C", "L-39ZA": "Cockpit_L-39ZA"},
+}
+
+
+def _entry_calls(folder):
+    """Read direct calls without running entry.lua. Keep boundaries between adjacent calls."""
+    source = (folder / "entry.lua").read_text(encoding="utf-8-sig", errors="replace")
+    for node in ast.parse(source).body.body:
+        if isinstance(node, lua.Call) and isinstance(node.func, lua.Name):
+            yield node.func.id, node.args
+        else:
+            yield None, ()
+
+
+def _module_suffix(node):
+    if (isinstance(node, lua.Concat) and isinstance(node.left, lua.Name) and
+            node.left.id == "current_mod_path" and isinstance(node.right, lua.String)):
+        return node.right.s.decode("utf-8", errors="replace")
+    return None
+
+
+def variant_units(module):
+    """Return only flyable variants with a reviewed model and a matching view registration."""
+    folder = Path(module)
+    models = VARIANT_MODELS.get(folder.name.casefold())
+    if not models:
+        return ()
+    flyable, views = set(), set()
+    try:
+        for call, args in _entry_calls(folder):
+            if len(args) < 2 or not isinstance(args[0], lua.String):
+                continue
+            unit = args[0].s.decode("utf-8", errors="replace")
+            if call == "make_flyable" and _module_suffix(args[1]) == "/Cockpit/":
+                flyable.add(unit)
+            if call == "make_view_settings" and isinstance(args[1], lua.Name) and args[1].id == "ViewSettings":
+                views.add(unit)
+    except (OSError, ast.SyntaxException, RecursionError) as error:
+        raise ValueError(f"Cannot verify aircraft variants in {folder}: {error}") from error
+    units = tuple(unit for unit in models if unit in flyable and unit in views)
+    if not units:
+        raise ValueError(f"No supported flyable variant registered in {folder}")
+    return units
+
+
+def _core_view(dcs, module):
+    """Some flyable modules (CH-47F) register their cameras in the companion CoreMods plugin."""
+    folder = Path(module).resolve()
+    root = Path(dcs).resolve()
+    if folder.parent != root / "Mods" / "aircraft":
+        return None
+    core = root / "CoreMods" / "aircraft" / folder.name
+    if not core.is_dir() or core.resolve() != core:
+        return None
+    # Require a literal root view include immediately followed by its registration.
+    view = None
+    try:
+        units = {args[0].s for call, args in _entry_calls(folder)
+                 if call in ("make_flyable", "MAC_flyable") and args and isinstance(args[0], lua.String)}
+        if len(units) != 1 or read_unit_type(str(folder)) != next(iter(units)).decode("utf-8", errors="replace"):
+            return None
+        for call, args in _entry_calls(core):
+            if (view and call == "make_view_settings" and len(args) >= 2 and
+                    isinstance(args[0], lua.String) and args[0].s in units and
+                    isinstance(args[1], lua.Name) and args[1].id == "ViewSettings"):
+                if view.is_file() and view.resolve() == view:
+                    return view
+            suffix = _module_suffix(args[0]) if call == "dofile" and len(args) == 1 else None
+            view = core / suffix[1:] if suffix and suffix.casefold() == "/views.lua" else None
+    except (OSError, ast.SyntaxException, RecursionError):
+        return None
+    return None
+
+
 def _flag(text):
     """`relative` of a control: in the game's table it is false, true, or a number (a gain)."""
     if text in ("true", "false"):
@@ -171,8 +254,12 @@ def _parse_seats(stdout):
         return values
 
     seats = []
+    anchor = None
     seen = set()
     for line in stdout.decode("utf-8", "replace").splitlines():
+        if line.startswith("#anchor\t"):
+            anchor = vector(line.split("\t", 1)[1], 3)
+            continue
         if not line.startswith("#view\t"):
             continue
         _, index, eye, point, x, y, z = line.split("\t")
@@ -186,15 +273,29 @@ def _parse_seats(stdout):
             raise ValueError("reversed head limits")
         seats.append({"seat": seat, "eye_point": vector(eye, 3),
                       "cockpit_local_point": vector(point, 3), "head_limits": limits})
+    if anchor is not None:
+        _shared_frame(seats, anchor)
     return seats
 
 
-def _find_views(module, run_lua):
+def _shared_frame(seats, origin):
+    """Keep the aircraft-space eye fixed while expressing all seats in one EDM frame."""
+    for seat in seats:
+        point = seat["cockpit_local_point"]
+        if point != origin:
+            seat["eye_point"] = [eye + (local - base) for eye, local, base in
+                                 zip(seat["eye_point"], point, origin)]
+            seat["cockpit_local_point"] = origin.copy()
+
+
+def _find_views(module, run_lua, candidates=None):
     # Each probe has a fresh Lua state: a partially loaded script must not
     # supply globals to the next file. Never merge seats across variants.
     default = os.path.join(module, "Views.lua")
     failures, matches = [], []
-    for path in _view_candidates(module):
+    if candidates is None:
+        candidates = _view_candidates(module)
+    for path in candidates:
         run = run_lua(with_separator(module), path, "--views-only")
         try:
             seats = _parse_seats(run.stdout) if not run.returncode else []
@@ -214,25 +315,36 @@ def _find_views(module, run_lua):
     return None, "; ".join(failures) or "no module-local Views.lua or alternate view file found"
 
 
-def read_controls(dcs, module):
+def read_controls(dcs, module, variant=None):
     """Run the clickable data script of the module; None when the module has none."""
     scripts = search(module, "clickabledata.lua")
     if not scripts:
         return None
     script = scripts[0]
+    if variant and (len(scripts) != 1 or Path(script) != Path(module) / "Cockpit" / "clickabledata.lua"):
+        raise ValueError(f"Unexpected clickable script for {variant}")
     command = [os.path.join(dcs, "bin", "luae.exe"), os.path.join(HERE, "dump_elements.lua"),
                with_separator(os.path.dirname(script)), with_separator(os.path.join(dcs, COMMON_COCKPIT_SCRIPTS))]
     deadline = time.monotonic() + 45
 
-    def run_lua(*args):
-        return subprocess.run(command + list(args), capture_output=True, cwd=dcs,
+    def run_lua(root, view, mode):
+        args = [root, view, mode]
+        if variant:
+            args.append(variant)
+        return subprocess.run(command + args, capture_output=True, cwd=dcs,
                               timeout=max(0, deadline - time.monotonic()),
                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
+    view_root = module
     views, view_error = _find_views(module, run_lua)
+    if not views and not variant:
+        core = _core_view(dcs, module)
+        if core:
+            view_root = str(core.parent)
+            views, view_error = _find_views(view_root, run_lua, [str(core)])
     # Run clickable data only once, with the chosen script's globals present.
     # Keep the standalone exporter's controls-only mode for modules without views.
-    run = run_lua(with_separator(module), views) if views else run_lua()
+    run = run_lua(with_separator(view_root), views or "", "--controls")
     if run.returncode != 0:
         raise RuntimeError("the clickable data script of the module failed in the game's Lua interpreter:\n%s"
                            % run.stderr.decode("utf-8", "replace").strip())
@@ -380,16 +492,35 @@ def box_of(box):
     return [round(v, 4) for v in box] if max(box) < 0.5 else None
 
 
-def export_aircraft(dcs, module, name):
+def export_aircraft(dcs, module, name, variant=None):
     folder = module if os.path.isabs(module) else os.path.join(dcs, "Mods", "aircraft", module)
-    result = {"format": "dcs-cockpit-controls/1", "aircraft": name, "module_folder": folder,
-              "unit_type": read_unit_type(folder), "frame": FRAME}
-    table = read_controls(dcs, folder)
+    units = variant_units(folder)
+    if variant is not None and variant not in units:
+        raise ValueError(f"Unsupported variant {variant} in {folder}")
+    if units and variant is None:
+        variant = units[0]
+    result = {"format": "dcs-cockpit-controls/1", "aircraft": variant or name, "module_folder": folder,
+              "unit_type": variant or read_unit_type(folder), "frame": FRAME}
+    table = read_controls(dcs, folder, variant)
     result["seats"] = table["seats"] if table else []
     controls_script = table["script"] if table else None
     unit_type = result["unit_type"]
     panel_model, origin = panel_origin(folder, unit_type, controls_script, search)
-    model_file = panel_model or read_model_file(folder)
+    if variant:
+        shape = VARIANT_MODELS[Path(folder).name.casefold()][variant]
+        shapes = Path(folder).resolve() / "Shapes"
+        models = [p for p in shapes.glob("*") if p.is_file() and p.resolve() == p and
+                  p.name.casefold() == (shape + ".edm").casefold()] if shapes.resolve() == shapes else []
+        if len(models) != 1:
+            raise ValueError(f"Expected a unique {shape}.edm in {shapes}")
+        model_file = str(models[0])
+        # The F-14 and L-39 models contain both panels, relative to the front station.
+        if result["seats"]:
+            if [s["seat"] for s in result["seats"]] != [1, 2]:
+                raise ValueError(f"Unexpected crew stations for {variant}")
+            _shared_frame(result["seats"], result["seats"][0]["cockpit_local_point"])
+    else:
+        model_file = panel_model or read_model_file(folder)
     model = None
     if model_file:
         try:
@@ -513,9 +644,18 @@ def main():
         if os.path.isdir(os.path.join(dcs, "Mods", "aircraft", name)))
     version = dcs_version(dcs)
     summary = []
+    jobs = []
     for module in modules:
         try:
-            result = export_aircraft(dcs, module, module)
+            variants = variant_units(Path(dcs) / "Mods" / "aircraft" / module)
+            jobs.extend((module, variant) for variant in variants or (None,))
+        except (OSError, ValueError) as error:
+            print("%-12s FAILED: %s" % (module, error))
+            summary.append({"aircraft": module, "error": str(error)})
+    for folder, variant in jobs:
+        module = variant or Path(folder).name
+        try:
+            result = export_aircraft(dcs, folder, module, variant)
         except Exception as error:  # one aircraft that cannot be read must not stop the others
             print("%-12s FAILED: %s" % (module, error))
             summary.append({"aircraft": module, "error": str(error)})

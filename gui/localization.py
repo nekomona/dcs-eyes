@@ -321,5 +321,6 @@ ZH_CN = {
     "Could not save cockpit file. {error}": "无法保存座舱控件文件。{error}",
     "Select the DCS World installation": "选择 DCS World 安装目录",
     "Select an aircraft module folder": "选择机型模块目录",
+    "Choose a variant by number:": "请输入要导出的机型编号：",
     "Exporting {module}…": "正在导出 {module}…",
 }

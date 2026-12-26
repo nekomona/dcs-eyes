@@ -210,13 +210,13 @@ def aircraft_folders(dcs, profiles=()):
     return [folder for root in roots for folder in sorted(root.glob("*")) if folder.is_dir()]
 
 
-def export(dcs, module):
+def export(dcs, module, variant=None):
     if not (dcs / "bin" / "luae.exe").is_file():
         raise ValueError("Select a DCS World folder that contains bin\\luae.exe")
     if not module.is_dir():
         raise ValueError("Select an installed aircraft module folder")
     try:
-        result = export_cockpit.export_aircraft(str(dcs), str(module.resolve()), module.name)
+        result = export_cockpit.export_aircraft(str(dcs), str(module.resolve()), module.name, variant)
         result["dcs_version"] = export_cockpit.dcs_version(str(dcs))
         if result.get("model_error"):
             raise ValueError(f"The cockpit model could not be read. {result['model_error']}")
@@ -255,7 +255,9 @@ def scan_cockpits(directory, dcs, profile):
             pass
         except (OSError, UnicodeError) as error:
             scan_log(directory, f"Could not read Saved Games profile inventory. {error}")
-        known = {key.casefold() for item in list_cockpits(directory) for key in (item.unit_type, item.module)}
+        installed = list_cockpits(directory)
+        known_units = {item.unit_type.casefold() for item in installed}
+        known = known_units | {item.module.casefold() for item in installed}
         added = skipped = failed = 0
         visited = set()
         for module in aircraft_folders(dcs, profiles):
@@ -264,25 +266,38 @@ def scan_cockpits(directory, dcs, profile):
                 if path in visited:
                     continue
                 visited.add(path)
-                if module.name.casefold() in known:
+                family = module.name.casefold() in export_cockpit.VARIANT_MODELS
+                if not family and module.name.casefold() in known:
                     skipped += 1
                     continue
-                unit = export_cockpit.read_unit_type(str(path)) or module.name
-                if unit.casefold() in known or not export_cockpit.search(str(path), "clickabledata.lua"):
+                if not export_cockpit.search(str(path), "clickabledata.lua"):
                     skipped += 1
                     continue
-                data = export(dcs, module)
-                _, unit, count = validate(data)
-                if not save(data, custom_path(directory, unit), replace=False):
-                    load(custom_path(directory, unit))
-                    skipped += 1
-                    continue
-                known.update((unit.casefold(), module.name.casefold()))
-                added += 1
-                scan_log(directory, f"{unit!r} added {count} controls.")
+                variants = export_cockpit.variant_units(path)
+                units = variants or (export_cockpit.read_unit_type(str(path)) or module.name,)
             except Exception as error:
                 failed += 1
                 scan_log(directory, f"{module.name!r} could not be exported. {error}")
+                continue
+            for unit in units:
+                if unit.casefold() in (known_units if variants else known):
+                    skipped += 1
+                    continue
+                try:
+                    data = export(dcs, module, unit if variants else None)
+                    _, unit, count = validate(data)
+                    target = custom_path(directory, unit)
+                    if save(data, target, replace=False):
+                        added += 1
+                        scan_log(directory, f"{unit!r} added {count} controls.")
+                    else:
+                        load(target)
+                        skipped += 1
+                    known_units.add(unit.casefold())
+                    known.update((unit.casefold(), module.name.casefold()))
+                except Exception as error:
+                    failed += 1
+                    scan_log(directory, f"{unit!r} could not be exported. {error}")
         scan_log(directory, f"Startup cockpit scan finished. Added {added}, skipped {skipped}, failed {failed}.")
         return 0
     except Exception as error:

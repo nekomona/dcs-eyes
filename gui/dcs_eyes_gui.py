@@ -21,7 +21,7 @@ import tempfile
 import threading
 import time
 import tkinter as tk
-from tkinter import filedialog, font as tkfont, messagebox, ttk
+from tkinter import filedialog, font as tkfont, messagebox, simpledialog, ttk
 from typing import Optional
 
 from deployment import Deployment, Layer, SETTINGS, bundled_tk_libraries, registered_layers, hook_status
@@ -904,14 +904,27 @@ class CockpitWindow:
                                          initialdir=Path(dcs) / "Mods" / "aircraft")
         if not module:
             return
-        self.status.set(self.tr("Exporting {module}…", module=Path(module).name))
+        try:
+            variants = cockpit_config.export_cockpit.variant_units(module)
+        except (OSError, ValueError) as error:
+            self.status.set(self.tr("Could not export this cockpit. {error}", error=error))
+            return
+        variant = None
+        if len(variants) > 1:
+            choices = "\n".join(f"{i}. {unit}" for i, unit in enumerate(variants, 1))
+            index = simpledialog.askinteger(Path(module).name, self.tr("Choose a variant by number:") + "\n" + choices,
+                                            minvalue=1, maxvalue=len(variants), parent=self.root)
+            if index is None:
+                return
+            variant = variants[index - 1]
+        self.status.set(self.tr("Exporting {module}…", module=variant or Path(module).name))
         self.export_button.state(["disabled"])
         self.import_button.state(["disabled"])
         self.update_delete_button()
 
         def work():
             try:
-                data = cockpit_config.export(Path(dcs), Path(module))
+                data = cockpit_config.export(Path(dcs), Path(module), variant)
                 _, unit, count = cockpit_config.validate(data)
                 cockpit_config.save(data, cockpit_config.installed_path(self.directory, unit))
             except (OSError, RuntimeError, ValueError) as error:
