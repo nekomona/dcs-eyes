@@ -11,7 +11,7 @@ For every aircraft module of a DCS World installation this writes:
 The controls come from the module's own cockpit scripts, executed unmodified by the game's Lua
 interpreter (dump_elements.lua): name, hint, device, command numbers and animation arguments.
 The positions come from the cockpit model file (edm_reader.py): each control's name is a
-connector of the model. The eye point of each seat comes from the module's Views.lua.
+connector of the model. Try the module's Views.lua first, then local view scripts.
 For verified seat and model layouts, an explicit main panel origin takes precedence.
 
 Positions are in the frame of the cockpit model, in metres: x forward, y up, z to the right.
@@ -43,6 +43,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -138,6 +139,81 @@ def _flag(text):
         return text
 
 
+def _view_candidates(module):
+    """Lazy: do not search or execute alternatives when the normal view works."""
+    root = os.path.realpath(module)
+    default = os.path.join(module, "Views.lua")
+
+    def local(path):
+        # Do not follow junctions or symlinks into other modules.
+        return os.path.normcase(os.path.realpath(path)) == os.path.normcase(
+            os.path.join(root, os.path.relpath(path, module)))
+
+    if os.path.isfile(default) and local(default):
+        yield default
+    for folder, dirs, files in os.walk(module):
+        dirs[:] = sorted(d for d in dirs if local(os.path.join(folder, d)))
+        for name in sorted(files):
+            # Match Views.lua, 03_Views.lua, Views-Pilot.lua, etc., not
+            # SnapViews.lua, viewport scripts, entry.lua or arbitrary Lua files.
+            if not re.search(r'(?:^|[._ -])views(?:[._ -].*)?\.lua$', name, re.I):
+                continue
+            path = os.path.join(folder, name)
+            if os.path.normcase(path) != os.path.normcase(default) and local(path) and os.path.isfile(path):
+                yield path
+
+
+def _parse_seats(stdout):
+    def vector(field, size):
+        values = [float(v) for v in field.split()]
+        if len(values) != size or not all(map(math.isfinite, values)):
+            raise ValueError("invalid view vector: %r" % field)
+        return values
+
+    seats = []
+    seen = set()
+    for line in stdout.decode("utf-8", "replace").splitlines():
+        if not line.startswith("#view\t"):
+            continue
+        _, index, eye, point, x, y, z = line.split("\t")
+        seat = int(index)
+        if not 1 <= seat <= 2147483647 or seat in seen or len(seats) >= 64:
+            raise ValueError("invalid or duplicate seat %s" % index)
+        seen.add(seat)
+        limits = {axis: vector(field, 2) if field.strip() else [-0.30, 0.30]
+                  for axis, field in zip("xyz", (x, y, z))}
+        if any(lo > hi for lo, hi in limits.values()):
+            raise ValueError("reversed head limits")
+        seats.append({"seat": seat, "eye_point": vector(eye, 3),
+                      "cockpit_local_point": vector(point, 3), "head_limits": limits})
+    return seats
+
+
+def _find_views(module, run_lua):
+    # Each probe has a fresh Lua state: a partially loaded script must not
+    # supply globals to the next file. Never merge seats across variants.
+    default = os.path.join(module, "Views.lua")
+    failures, matches = [], []
+    for path in _view_candidates(module):
+        run = run_lua(with_separator(module), path, "--views-only")
+        try:
+            seats = _parse_seats(run.stdout) if not run.returncode else []
+            if not seats:
+                raise ValueError(run.stderr.decode("utf-8", "replace").strip() or "no seats")
+        except ValueError as error:
+            failures.append("%s: %s" % (os.path.relpath(path, module), error))
+            continue
+        if path == default:
+            return path, None
+        matches.append((path, seats))
+    if matches:
+        if any(seats != matches[0][1] for _, seats in matches[1:]):
+            names = ", ".join(os.path.relpath(p, module) for p, _ in matches)
+            raise ValueError("Conflicting cockpit views: " + names)
+        return matches[0][0], None
+    return None, "; ".join(failures) or "no module-local Views.lua or alternate view file found"
+
+
 def read_controls(dcs, module):
     """Run the clickable data script of the module; None when the module has none."""
     scripts = search(module, "clickabledata.lua")
@@ -145,25 +221,29 @@ def read_controls(dcs, module):
         return None
     script = scripts[0]
     command = [os.path.join(dcs, "bin", "luae.exe"), os.path.join(HERE, "dump_elements.lua"),
-               with_separator(os.path.dirname(script)), with_separator(os.path.join(dcs, COMMON_COCKPIT_SCRIPTS)),
-               with_separator(module)]
-    run = subprocess.run(command, capture_output=True, cwd=dcs, timeout=45,
-                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+               with_separator(os.path.dirname(script)), with_separator(os.path.join(dcs, COMMON_COCKPIT_SCRIPTS))]
+    deadline = time.monotonic() + 45
+
+    def run_lua(*args):
+        return subprocess.run(command + list(args), capture_output=True, cwd=dcs,
+                              timeout=max(0, deadline - time.monotonic()),
+                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+
+    views, view_error = _find_views(module, run_lua)
+    # Run clickable data only once, with the chosen script's globals present.
+    # Keep the standalone exporter's controls-only mode for modules without views.
+    run = run_lua(with_separator(module), views) if views else run_lua()
     if run.returncode != 0:
         raise RuntimeError("the clickable data script of the module failed in the game's Lua interpreter:\n%s"
                            % run.stderr.decode("utf-8", "replace").strip())
-    controls, seats = [], []
+    controls = []
+    seats = _parse_seats(run.stdout)
+    if views and not seats:
+        raise ValueError("View script failed during control export: %s: %s" %
+                         (views, run.stderr.decode("utf-8", "replace").strip()))
     for line in run.stdout.decode("utf-8", "replace").splitlines():
         fields = line.split("\t")
-        if fields[0] == "#view":
-            seats.append({
-                "seat": int(fields[1]),
-                "eye_point": [float(v) for v in fields[2].split()],
-                "cockpit_local_point": [float(v) for v in fields[3].split()],
-                "head_limits": {axis: [float(v) for v in fields[4 + index].split()] or [-0.30, 0.30]
-                                for index, axis in enumerate("xyz")},
-            })
-        elif len(fields) >= 11:
+        if fields[0] != "#view" and len(fields) >= 11:
             controls.append({
                 "name": fields[0],
                 "hint": fields[1],
@@ -178,7 +258,7 @@ def read_controls(dcs, module):
                 "gain": fields[10],
                 "relative": [_flag(value) for value in fields[11].split("|")] if len(fields) > 11 and fields[11] else [],
             })
-    return {"script": script, "controls": controls, "seats": seats}
+    return {"script": script, "controls": controls, "seats": seats, "views": views, "view_error": view_error}
 
 
 def read_model_file(module):
@@ -324,8 +404,10 @@ def export_aircraft(dcs, module, name):
     result["sources"] = {
         "controls": controls_script,
         "model": model_file,
-        "views": os.path.join(folder, "Views.lua") if result["seats"] else None,
+        "views": table["views"] if table else None,
     }
+    if table and table["view_error"]:
+        result["view_error"] = table["view_error"]
     eye = result["seats"][0]["eye_point"] if result["seats"] else None
 
     connectors = {}

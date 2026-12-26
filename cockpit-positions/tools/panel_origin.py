@@ -8,7 +8,7 @@ from luaparser import ast, astnodes as lua
 
 # These seats share the main panel's model frame. The UH-60L rear seats use
 # absolute seat definitions in Views.lua.
-PANEL_SEATS = {"UH-60L": {1, 2}, "TF-51D": {1}}
+PANEL_SEATS = {"UH-60L": {1, 2}, "TF-51D": {1}, "MiG-21Bis": {1}}
 PANEL_GLOBALS = ("cockpit_local_point", "shape_name", "shape")
 TF_51D_MODEL = ("cockpit", "shape", "cockpit_tf-51d.edm")
 
@@ -117,7 +117,11 @@ def panel_origin(folder, unit_type, controls_script, find_models):
     if unit_type not in PANEL_SEATS or not controls_script:
         return None, None
     root = Path(folder).resolve()
-    scripts = root / "Cockpit" / "Scripts"
+    # The MiG places the clickable and main panel scripts directly under Cockpit.
+    # Require the reviewed layout rather than accepting an unrelated panel elsewhere.
+    scripts = root / "Cockpit"
+    if unit_type != "MiG-21Bis":
+        scripts = scripts / "Scripts"
     if Path(controls_script).resolve() != (scripts / "clickabledata.lua").resolve():
         return None, None
     try:

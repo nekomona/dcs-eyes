@@ -224,6 +224,8 @@ def export(dcs, module):
             raise ValueError("The module does not expose a readable clickable control table")
         if not result["sources"]["model"]:
             raise ValueError("A unique cockpit EDM model could not be identified")
+        if result.get("view_error"):
+            raise ValueError(f"No usable cockpit seats: {result['view_error']}")
         validate(result)
     except (AttributeError, TypeError, subprocess.TimeoutExpired) as error:
         raise ValueError(f"Could not export controls: {error}") from error

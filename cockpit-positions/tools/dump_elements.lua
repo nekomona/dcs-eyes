@@ -1,12 +1,12 @@
 -- Runs the clickable data script of an aircraft outside the game and prints the control table.
 --
---   luae.exe dump_elements.lua <cockpit script folder> <common cockpit script folder> [<module folder>]
+--   luae.exe dump_elements.lua <cockpit script folder> <common cockpit script folder> [<module folder> [<view file> [--views-only]]]
 --
 -- The folders end with a path separator. The game's own scripts are executed unmodified, so the
 -- result is what DCS itself uses; only the few things the scripts expect from the running game
 -- are stubbed.
 --
--- Lines that start with "#view" give the pilot's eye point of a seat, from the module's Views.lua:
+-- Lines that start with "#view" give the pilot's eye point of a seat, from the selected view script:
 --   #view  seat  eye x y z  cockpit local point x y z  head limits x y z
 -- Every other line is one control, tab separated:
 --   name, hint, device, commands, animation arguments, argument values, argument limits,
@@ -53,9 +53,22 @@ end
 
 -- The eye point of every seat, from the view settings of the module.
 if moduleFolder then
-    local loaded, problem = pcall(dofile, moduleFolder .. "/Views.lua")
-    if loaded and ViewSettings and ViewSettings.Cockpit then
-        for seat, view in ipairs(ViewSettings.Cockpit) do
+    local path = arg[4] or (moduleFolder .. "/Views.lua")
+    -- Nested view scripts may use the same module-relative includes as entry.lua.
+    local previousPath = current_mod_path
+    current_mod_path = moduleFolder:gsub("[/\\]+$", "")
+    local loaded, result = pcall(dofile, path)
+    current_mod_path = previousPath
+    local settings = ViewSettings or result
+    if loaded and type(settings) == "table" and type(settings.Cockpit) == "table" then
+        -- Sparse stations must keep their DCS seat numbers, not be renumbered by a search.
+        local ids = {}
+        for id in pairs(settings.Cockpit) do
+            if type(id) == "number" and id > 0 then ids[#ids + 1] = id end
+        end
+        table.sort(ids)
+        for _, seat in ipairs(ids) do
+            local view = settings.Cockpit[seat]
             local limits = view.limits_6DOF or view.limits_6dof or {}
             io.write(table.concat({
                 "#view", tostring(seat), numbers(view.EyePoint), numbers(view.CockpitLocalPoint),
@@ -63,9 +76,10 @@ if moduleFolder then
             }, "\t"), "\n")
         end
     else
-        io.stderr:write("Views.lua of the module could not be read: ", tostring(problem), "\n")
+        io.stderr:write(loaded and "missing ViewSettings.Cockpit" or tostring(result), "\n")
     end
 end
+if arg[5] == "--views-only" then return end
 
 -- Definitions the game loads for every cockpit before the clickable data.
 dofile(commonFolder .. "clickable_common.lua")

@@ -17,7 +17,9 @@ class PanelOriginTests(unittest.TestCase):
                controls="Cockpit/Scripts/clickabledata.lua", duplicate_model=False, readable_model=True):
         with tempfile.TemporaryDirectory() as directory:
             module = Path(directory) / unit
-            scripts = module / "Cockpit" / "Scripts"
+            scripts = module / "Cockpit"
+            if unit != "MiG-21Bis":
+                scripts = scripts / "Scripts"
             scripts.mkdir(parents=True)
             (module / "entry.lua").write_text(f"make_flyable('{unit}')", encoding="utf-8")
             if source is not None:
@@ -34,7 +36,8 @@ class PanelOriginTests(unittest.TestCase):
             seats = [{"seat": index, "cockpit_local_point": list(origin), "eye_point": [0.025, 0.1, 0],
                       "head_limits": {"x": [-0.05, 0.45]}}
                      for index, origin in enumerate(old_origins, 1)]
-            table = {"script": str(controls_path), "controls": [], "seats": seats}
+            table = {"script": str(controls_path), "controls": [], "seats": seats,
+                     "views": str(module / "Views.lua"), "view_error": None}
             model_data = SimpleNamespace(connectors=[]) if readable_model else None
             with patch.object(exporter, "read_controls", return_value=table), \
                     patch.object(exporter.edm_reader, "read_model", return_value=model_data):
@@ -49,6 +52,18 @@ class PanelOriginTests(unittest.TestCase):
                          [[2.9715, -0.55, 0], [2.9715, -0.55, 0], [0, 0, 0], [0, 0, 0]])
         self.assertEqual(result["seats"][0]["eye_point"], [0.025, 0.1, 0])
         self.assertEqual(result["seats"][0]["head_limits"], {"x": [-0.05, 0.45]})
+
+    def test_mig21_requires_matching_panel_and_model(self):
+        source = 'shape_name = "Cockpit_MiG-21bis"\ncockpit_local_point = {3.198, 0.914, 0.0}'
+        options = dict(unit="MiG-21Bis", model="Shapes/Cockpit_MiG-21bis.edm",
+                       controls="Cockpit/clickabledata.lua", old_origins=((3, 0.94, 0),))
+        result = self.export(source, **options)
+        self.assertEqual(result["seats"][0]["cockpit_local_point"], [3.198, 0.914, 0])
+        for change in ({"controls": "Cockpit/Scripts/clickabledata.lua"}, {"duplicate_model": True},
+                       {"model": "Shapes/Other.edm"}, {"readable_model": False}):
+            with self.subTest(change=change):
+                result = self.export(source, **{**options, **change})
+                self.assertEqual(result["seats"][0]["cockpit_local_point"], [3, 0.94, 0])
 
     def test_tf51_uses_verified_model_when_panel_uses_an_alias(self):
         result = self.export("dofile(LockOn_Options.common_script_path .. 'shape.lua')\n"
